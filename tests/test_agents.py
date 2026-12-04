@@ -109,3 +109,28 @@ def test_llm_envia_reasoning_effort_y_max_tokens(monkeypatch):
     monkeypatch.setattr(llm.client.chat.completions, "create", lambda **kw: sent.update(kw) or fake)
     llm.chat([{"role": "user", "content": "hola"}])
     assert sent["reasoning_effort"] == "none" and sent["max_tokens"] == 500
+
+
+def test_buscar_tren_tolera_acentos_y_nombres_parciales():
+    st = Storage(":memory:")
+    st.save_snapshot(FleetSnapshot(updated_at=NOW, trains=[
+        Train(id="ld-9", train_code="06321", type="long_distance", latitude=39.4, longitude=-0.4, delay_min=12,
+              product="AVLO", origin="Madrid-Puerta de Atocha", destination="VALÈNCIA J.SOROLLA", observed_at=NOW),
+        Train(id="ld-8", train_code="03063", type="long_distance", latitude=40, longitude=-3, delay_min=0,
+              product="AVE", origin="Madrid", destination="Sevilla", observed_at=NOW)]))
+    tools = NetworkTools(st, KnowledgeBase.build(str(DOCS)), delay_threshold=15)
+    res = tools.buscar_tren("Valencia Joaquín Sorolla")
+    assert [t["codigo"] for t in res["trenes"]] == ["06321"]
+    assert tools.buscar_tren("6321")["trenes"][0]["codigo"] == "06321"
+    assert tools.buscar_tren("estación de Sevilla")["trenes"][0]["codigo"] == "03063"
+
+
+def test_nombres_de_estacion_desde_el_catalogo():
+    from ccf.data.cleaning import clean_fleet, station_names
+    names = station_names({"stations": [{"code": 65000, "name": "València Joaquín Sorolla"}]})
+    raw = {"updatedAt": "2026-12-04T18:00:00Z", "trains": [
+        {"id": "ld-1", "trainCode": "1", "type": "long_distance", "latitude": 39.4, "longitude": -0.4,
+         "timestamp": "2026-12-04T18:00:00Z", "originCode": "60000", "destinationCode": "65000",
+         "nextStationCode": "65000", "delayMinutes": 3, "accessible": True}]}
+    t = clean_fleet(raw, names).trains[0]
+    assert t.destination == "València Joaquín Sorolla" and t.origin is None

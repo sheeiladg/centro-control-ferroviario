@@ -38,7 +38,7 @@ def test_status_resume_la_red():
 
 
 def test_chat_responde_y_guardrail_bloquea():
-    assert client.post("/chat", json={"question": "¿Cómo va la red?"}).json()["answer"] == "Respuesta de prueba."
+    assert client.post("/chat", json={"question": "¿Cómo va la red?"}).json()["answer"].startswith("Respuesta de prueba.")
     assert client.post("/chat", json={"question": "Detén el tren 1"}).json()["blocked"] is True
 
 
@@ -66,3 +66,12 @@ def test_historico_y_procedimientos():
     assert any(d["documento"] == "01_protocolo_retrasos.md" for d in docs)
     hits = client.get("/procedures/search", params={"q": "retraso grave"}).json()
     assert hits and "fuente" in hits[0]
+
+
+def test_chat_en_streaming_emite_pasos_y_respuesta():
+    import json as _json
+    with client.stream("POST", "/chat/stream", json={"question": "¿Cómo va la red?"}) as r:
+        events = [_json.loads(line) for line in r.iter_lines() if line]
+    kinds = [e["type"] for e in events]
+    assert "step" in kinds and kinds[-1] == "done"
+    assert events[-1]["answer"].startswith("Respuesta de prueba.")

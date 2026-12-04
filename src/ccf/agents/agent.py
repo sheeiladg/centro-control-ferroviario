@@ -13,6 +13,7 @@ Hay dos agentes, que comparten el bucle pero tienen distinto papel:
 """
 import json
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from ccf import metrics
@@ -41,6 +42,42 @@ ANALYST_PROMPT = ("Eres el analista de alertas del centro de control ferroviario
                   "como máximo 4 acciones concretas basadas en los protocolos." + BASE_RULES)
 
 
+STEP_LABELS = {
+    "resumen_red": "Consultando el estado de la red",
+    "listar_anomalias": "Revisando las anomalías detectadas",
+    "buscar_tren": "Buscando el tren",
+    "incidencias_activas": "Consultando incidencias y avisos",
+    "buscar_protocolo": "Buscando en los procedimientos",
+}
+
+
+class _ThinkFilter:
+    """Oculta el razonamiento interno <think>...</think> si el modelo lo emite en streaming."""
+
+    def __init__(self) -> None:
+        self.buf, self.inside, self.decided = "", False, False
+
+    def feed(self, text: str) -> str:
+        if self.decided and not self.inside:
+            return text
+        self.buf += text
+        if not self.decided:
+            stripped = self.buf.lstrip()
+            if not stripped:
+                return ""
+            if "<think>".startswith(stripped[:7]) and len(stripped) < 7:
+                return ""  # aún no sabemos si empieza por <think>
+            self.decided = True
+            self.inside = stripped.startswith("<think>")
+            if not self.inside:
+                out, self.buf = self.buf, ""
+                return out
+        if "</think>" in self.buf:
+            self.inside, out, self.buf = False, self.buf.split("</think>", 1)[1].lstrip(), ""
+            return out
+        return ""
+
+
 @dataclass
 class AgentResult:
     answer: str
@@ -58,33 +95,66 @@ class Agent:
         self.registry = {k: v for k, v in registry.items() if allowed_tools is None or k in allowed_tools}
 
     def run(self, question: str, history: list[dict] | None = None, context: str = "") -> AgentResult:
+        """Ejecuta el agente y devuelve la respuesta completa."""
+        result = AgentResult("No he podido generar una respuesta.")
+        for event in self.run_stream(question, history, context):
+            if event["type"] == "done":
+                result = event["result"]
+        return result
+
+    def run_stream(self, question: str, history: list[dict] | None = None, context: str = "") -> Iterator[dict]:
+        """Ejecuta el agente emitiendo eventos para el panel:
+        {"type": "step", "text"}  → qué está haciendo (consultar datos, buscar en protocolos...)
+        {"type": "token", "text"} → trozo de la respuesta final según se escribe
+        {"type": "done", "result"} → AgentResult final (ya pasado por los guardrails de salida)
+        """
         verdict = check_input(question)
         if not verdict.allowed:
-            return AgentResult(verdict.reply, blocked=True)
+            yield {"type": "done", "result": AgentResult(verdict.reply, blocked=True)}
+            return
 
-        self.tools.cited = []
-        system = self.system_prompt + (f"\n\nEstado actual de la red (ya consultado, no hace falta pedirlo de nuevo):\n{context}" if context else "")
+        system = self.system_prompt + (f"\n\n{context}" if context else "")
         messages = [{"role": "system", "content": system}, *(history or [])[-4:],
                     {"role": "user", "content": question}]
         schemas = [schema for schema, _ in self.registry.values()]
         used: list[str] = []
 
         for _ in range(self.max_steps):
-            msg = self.llm.chat(messages, tools=schemas)
+            yield {"type": "step", "text": "Redactando la respuesta" if used else "Analizando la pregunta"}
+            msg = None
+            filt = _ThinkFilter()
+            for kind, value in self._chat(messages, schemas):
+                if kind == "token":
+                    if text := filt.feed(value):
+                        yield {"type": "token", "text": text}
+                else:
+                    msg = value
             calls = getattr(msg, "tool_calls", None) or []
             if not calls:
-                return AgentResult(clean_output(msg.content, self.tools.cited), used, list(self.tools.cited))
+                answer = clean_output(msg.content, self.tools.cited)
+                yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited))}
+                return
+            yield {"type": "reset"}  # lo que se haya escrito era un paso intermedio, no la respuesta
             messages.append({"role": "assistant", "content": msg.content or "",
                              "tool_calls": [{"id": c.id, "type": "function",
                                              "function": {"name": c.function.name, "arguments": c.function.arguments}}
                                             for c in calls]})
             for call in calls:
+                yield {"type": "step", "text": STEP_LABELS.get(call.function.name, f"Usando {call.function.name}")}
                 result = self._execute(call.function.name, call.function.arguments)
                 used.append(call.function.name)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False, default=str)})
 
-        return AgentResult("He alcanzado el límite de pasos sin una respuesta clara. Reformula la pregunta, por favor.",
-                           used, list(self.tools.cited))
+        yield {"type": "done", "result": AgentResult(
+            "He alcanzado el límite de pasos sin una respuesta clara. Reformula la pregunta, por favor.",
+            used, list(self.tools.cited))}
+
+    def _chat(self, messages: list[dict], schemas: list[dict]) -> Iterator[tuple[str, object]]:
+        """Usa streaming si el modelo lo ofrece; si no (p. ej. el modelo simulado de las pruebas), una llamada normal."""
+        if hasattr(self.llm, "chat_stream"):
+            yield from self.llm.chat_stream(messages, tools=schemas)
+        else:
+            yield "message", self.llm.chat(messages, tools=schemas)
 
     def _execute(self, name: str, raw_args: str) -> dict:
         if name not in self.registry:  # guardrail: herramienta no permitida
@@ -115,22 +185,35 @@ def alert_analyst(llm: LLM, tools: NetworkTools) -> Agent:
                  allowed_tools=["buscar_protocolo", "buscar_tren", "incidencias_activas"])
 
 
+def anomaly_question(anomaly: Anomaly) -> str:
+    return f"Anomalía detectada ({anomaly.severity}): {anomaly.title}. {anomaly.detail}"
+
+
 def explain_anomaly(agent: Agent, anomaly: Anomaly) -> AgentResult:
-    return agent.run(f"Anomalía detectada ({anomaly.severity}): {anomaly.title}. {anomaly.detail}")
+    q = anomaly_question(anomaly)
+    return agent.run(q, context=network_context(agent.tools, q))
 
 
-def network_context(tools: NetworkTools) -> str:
-    """Resumen compacto de la red que se mete en las instrucciones del asistente.
+def network_context(tools: NetworkTools, question: str = "") -> str:
+    """Contexto precargado que se mete en las instrucciones del agente.
 
-    Así el modelo puede contestar las preguntas generales ("¿cómo va la red?")
-    en UNA sola llamada, sin tener que pedir herramientas. En CPU cada llamada
-    cuesta varios segundos, por lo que ahorrar llamadas es lo que más acelera.
+    Incluye un resumen de la red, las anomalías y los fragmentos de protocolo más
+    parecidos a la pregunta. Así el modelo puede contestar la mayoría de preguntas
+    en UNA sola llamada, sin pedir herramientas. En CPU cada llamada cuesta varios
+    segundos, por lo que ahorrar llamadas es lo que más acelera.
     """
+    tools.cited = []
+    partes = []
     resumen = tools.resumen_red()
-    if "error" in resumen:
-        return ""
-    anomalias = tools.listar_anomalias()
-    lineas = [f"Datos de {resumen['datos_de']}: {resumen['trenes_en_circulacion']} trenes, "
-              f"{resumen['trenes_con_retraso_relevante']} con retraso relevante, retraso medio {resumen['retraso_medio_min']} min."]
-    lineas += [f"- {a['gravedad']}: {a['titulo']}" for a in anomalias["anomalias"][:5]]
-    return "\n".join(lineas)
+    if "error" not in resumen:
+        anomalias = tools.listar_anomalias()
+        lineas = [f"Datos de {resumen['datos_de']}: {resumen['trenes_en_circulacion']} trenes, "
+                  f"{resumen['trenes_con_retraso_relevante']} con retraso relevante, retraso medio {resumen['retraso_medio_min']} min."]
+        lineas += [f"- {a['gravedad']}: {a['titulo']}. {a['detalle']}" for a in anomalias["anomalias"][:5]]
+        partes.append("Estado actual de la red (ya consultado):\n" + "\n".join(lineas))
+    if question:
+        res = tools.buscar_protocolo(question)["resultados"]
+        if isinstance(res, list) and res:
+            frag = "\n\n".join(f"[{r['fuente']}]\n{r['texto'][:600]}" for r in res)
+            partes.append("Fragmentos de procedimientos relacionados (cítalos si los usas):\n" + frag)
+    return "\n\n".join(partes)

@@ -13,6 +13,17 @@ from ccf.analysis.anomalies import detect_all
 from ccf.data.storage import Storage
 from ccf.rag.index import KnowledgeBase
 
+STOPWORDS = {"estacion", "station", "tren", "trenes", "de", "del", "la", "el", "los", "las", "y", "a", "en",
+             "origen", "destino", "con", "por", "para", "que", "hacia", "desde"}
+
+
+def _words(text: str) -> list[str]:
+    """Normaliza: minúsculas, sin acentos (València → valencia) y separando por signos (J.SOROLLA → j sorolla)."""
+    import re
+    import unicodedata
+    text = unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
+    return re.findall(r"[a-z0-9]+", text)
+
 
 def _schema(name: str, description: str, properties: dict | None = None, required: list | None = None) -> dict:
     return {"type": "function", "function": {
@@ -49,12 +60,25 @@ class NetworkTools:
                               for a in found[:8]], "total": len(found)}
 
     def buscar_tren(self, texto: str) -> dict:
-        q = texto.lower().strip()[:50]
-        hits = [t for t in self.storage.latest_trains()
-                if q in t.train_code.lower() or q in (t.origin or "").lower() or q in (t.destination or "").lower()]
+        """Búsqueda tolerante: ignora mayúsculas, acentos y palabras genéricas, y acepta
+        coincidencias parciales ("Valencia Joaquín Sorolla" encuentra "VALÈNCIA J.SOROLLA")."""
+        q_words = [w for w in _words(texto[:80]) if w not in STOPWORDS]
+        if not q_words:
+            return {"trenes": [], "total": 0, "nota": "Indica un número de tren, una ciudad o una estación."}
+        scored = []
+        for t in self.storage.latest_trains():
+            if any(w == t.train_code.lstrip("0") or w == t.train_code for w in q_words):
+                scored.append((10.0, t))
+                continue
+            fields = _words(" ".join(filter(None, [t.origin, t.destination, t.next_station, t.corridor, t.line])))
+            score = sum(1 for w in q_words if any(f.startswith(w) or w.startswith(f) for f in fields if len(f) >= 3))
+            if score:
+                scored.append((score / len(q_words), t))
+        best = max((s for s, _ in scored), default=0)
+        hits = [t for s, t in sorted(scored, key=lambda x: (-x[0], -x[1].delay_min)) if s >= best * 0.5]
         return {"trenes": [{"codigo": t.train_code, "producto": t.product, "origen": t.origin,
                             "destino": t.destination, "proxima_estacion": t.next_station,
-                            "retraso_min": t.delay_min} for t in hits[:6]],
+                            "retraso_min": t.delay_min} for t in hits[:10]],
                 "total": len(hits)}
 
     def _service_alerts(self):
@@ -84,8 +108,8 @@ class NetworkTools:
         return {
             "resumen_red": (_schema("resumen_red", "Resumen del estado actual de la red: trenes, retrasos medios por producto."), self.resumen_red),
             "listar_anomalias": (_schema("listar_anomalias", "Situaciones anómalas detectadas ahora: retrasos anómalos y retrasos en cadena por corredor."), self.listar_anomalias),
-            "buscar_tren": (_schema("buscar_tren", "Busca trenes por número de tren, origen o destino.",
-                                    {"texto": {"type": "string", "description": "Número de tren o nombre de ciudad"}}, ["texto"]), self.buscar_tren),
+            "buscar_tren": (_schema("buscar_tren", "Busca trenes en circulación por número de tren o por ciudad/estación de origen, destino o próxima parada. Basta con la ciudad (p. ej. 'Valencia').",
+                                    {"texto": {"type": "string", "description": "Número de tren, ciudad o estación"}}, ["texto"]), self.buscar_tren),
             "incidencias_activas": (_schema("incidencias_activas", "Avisos e incidencias activos de Cercanías y estaciones. Opcionalmente filtra por núcleo (Madrid, Valencia...).",
                                             {"nucleo": {"type": "string", "description": "Núcleo de Cercanías, opcional"}}), self.incidencias_activas),
             "buscar_protocolo": (_schema("buscar_protocolo", "Busca en los manuales y protocolos de actuación. Úsala siempre que haya que recomendar qué hacer.",

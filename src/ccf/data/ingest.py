@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 
 from ccf import metrics
 from ccf.config import get_settings
-from ccf.data.cleaning import clean_fleet, clean_service_alerts
+from ccf.data.cleaning import clean_fleet, clean_service_alerts, station_names
 from ccf.data.clients.radardetrenes import RadarDeTrenesClient
 from ccf.data.clients.renfe import RenfeAlertsClient
 from ccf.data.storage import Storage
@@ -26,11 +26,28 @@ from ccf.data.storage import Storage
 log = logging.getLogger("ccf.ingest")
 
 
+_STATIONS: dict[str, str] = {}
+_STATIONS_AT: float = 0.0
+
+
+def _stations(client: RadarDeTrenesClient) -> dict[str, str]:
+    """Catálogo de estaciones (código → nombre), descargado una vez cada 24 h."""
+    global _STATIONS, _STATIONS_AT
+    if not _STATIONS or time.time() - _STATIONS_AT > 86400:
+        try:
+            _STATIONS, _STATIONS_AT = station_names(client.stations()), time.time()
+            log.info("Catálogo de estaciones: %d", len(_STATIONS))
+        except Exception as exc:  # sin catálogo seguimos: solo faltarán algunos nombres
+            log.warning("No se pudo descargar el catálogo de estaciones: %s", exc)
+    return _STATIONS
+
+
 def ingest_fleet(client: RadarDeTrenesClient, storage: Storage) -> int:
     started = datetime.now(timezone.utc)
     try:
-        snap = clean_fleet(client.fleet("all"))
+        snap = clean_fleet(client.fleet("all"), _stations(client))
         storage.save_snapshot(snap)
+        storage.purge(snap.updated_at)  # el histórico no crece sin límite y desaparecen los trenes que ya han llegado
         storage.log_run(started, len(snap.trains), snap.discarded, ok=True, source="radardetrenes")
         metrics.INGEST_RUNS.labels("ok").inc()
         metrics.INGEST_DISCARDED.inc(snap.discarded)

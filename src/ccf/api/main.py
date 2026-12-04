@@ -5,6 +5,7 @@ con esta API. Además expone /metrics para Prometheus.
 
 Arranque:  uvicorn ccf.api.main:app --reload
 """
+import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
@@ -12,12 +13,20 @@ from pathlib import Path
 from statistics import mean
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from ccf import metrics
-from ccf.agents.agent import alert_analyst, explain_anomaly, network_assistant, network_context
+from ccf.agents.agent import (
+    Agent,
+    alert_analyst,
+    anomaly_question,
+    explain_anomaly,
+    network_assistant,
+    network_context,
+)
 from ccf.agents.tools import NetworkTools
 from ccf.analysis.anomalies import detect_all
 from ccf.config import get_settings
@@ -181,7 +190,7 @@ def chat(req: ChatRequest, svc: Services = Depends(get_services)):
     try:
         tools = svc.tools()
         res = network_assistant(svc.llm, tools).run(req.question, [t.model_dump() for t in req.history],
-                                                    context=network_context(tools))
+                                                    context=network_context(tools, req.question))
     except Exception as exc:
         log.exception("Error en el chat")
         raise HTTPException(503, f"El modelo de IA no está disponible: {exc}") from exc
@@ -200,6 +209,48 @@ def explain(req: ExplainRequest, svc: Services = Depends(get_services)):
         log.exception("Error explicando anomalía")
         raise HTTPException(503, f"El modelo de IA no está disponible: {exc}") from exc
     return res.__dict__
+
+
+def _stream(agent: Agent, question: str, history: list[dict], context: str):
+    """Convierte los eventos del agente en líneas JSON (NDJSON) que el panel lee según llegan."""
+    def gen():
+        try:
+            for ev in agent.run_stream(question, history, context):
+                if ev["type"] == "done":
+                    ev = {"type": "done", **ev["result"].__dict__}
+                yield json.dumps(ev, ensure_ascii=False) + "\n"
+        except Exception as exc:  # el error se comunica al panel; la API sigue en pie
+            log.exception("Error en el agente")
+            yield json.dumps({"type": "error", "text": f"El modelo de IA no está disponible: {exc.__class__.__name__}"}) + "\n"
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@app.post("/chat/stream")
+def chat_stream(req: ChatRequest, svc: Services = Depends(get_services)):
+    tools = svc.tools()
+    agent = network_assistant(svc.llm, tools)
+    try:
+        context = network_context(tools, req.question)
+    except Exception:  # p. ej. Ollama no responde al calcular el embedding: seguimos sin protocolos precargados
+        log.exception("No se pudo preparar el contexto")
+        context = ""
+    return _stream(agent, req.question, [t.model_dump() for t in req.history], context)
+
+
+@app.post("/anomalies/explain/stream")
+def explain_stream(req: ExplainRequest, svc: Services = Depends(get_services)):
+    alerts_ = svc.storage.active_service_alerts(datetime.now(timezone.utc) - timedelta(minutes=30))
+    found = detect_all(svc.storage.latest_trains(), svc.threshold, alerts_)
+    if req.index >= len(found):
+        raise HTTPException(404, "Esa anomalía ya no está activa.")
+    tools = svc.tools()
+    q = anomaly_question(found[req.index])
+    try:
+        context = network_context(tools, q)
+    except Exception:
+        log.exception("No se pudo preparar el contexto")
+        context = ""
+    return _stream(alert_analyst(svc.llm, tools), q, [], context)
 
 
 @app.get("/metrics")

@@ -8,6 +8,8 @@ Cada llamada registra latencia y tokens en `ccf.metrics` para el panel
 de monitorización.
 """
 import time
+from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any, Protocol
 
 from openai import OpenAI
@@ -26,17 +28,22 @@ class OpenAICompatibleLLM:
         s = get_settings()
         self.model, self.embed_model = s.llm_model, s.embed_model
         self.reasoning_effort, self.max_tokens = s.llm_reasoning_effort, s.llm_max_tokens
-        self.client = OpenAI(base_url=s.llm_base_url, api_key=s.llm_api_key, timeout=s.llm_timeout_s)
+        # max_retries=0: si el modelo no responde, se informa del error en vez de repetir la
+        # llamada (con un modelo en CPU, 2 reintentos podían dejar una pregunta esperando 6 minutos).
+        self.client = OpenAI(base_url=s.llm_base_url, api_key=s.llm_api_key, timeout=s.llm_timeout_s, max_retries=0)
+
+    def _kwargs(self, messages: list[dict], tools: list[dict] | None) -> dict:
+        kwargs = {"model": self.model, "messages": messages, "temperature": 0.1, "max_tokens": self.max_tokens}
+        if self.reasoning_effort:
+            kwargs["reasoning_effort"] = self.reasoning_effort
+        if tools:
+            kwargs["tools"] = tools
+        return kwargs
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None):
         start = time.perf_counter()
         try:
-            kwargs = {"model": self.model, "messages": messages, "temperature": 0.1, "max_tokens": self.max_tokens}
-            if self.reasoning_effort:
-                kwargs["reasoning_effort"] = self.reasoning_effort
-            if tools:
-                kwargs["tools"] = tools
-            resp = self.client.chat.completions.create(**kwargs)
+            resp = self.client.chat.completions.create(**self._kwargs(messages, tools))
         except Exception:
             metrics.LLM_ERRORS.inc()
             raise
@@ -46,6 +53,37 @@ class OpenAICompatibleLLM:
             metrics.LLM_TOKENS.labels("prompt").inc(resp.usage.prompt_tokens)
             metrics.LLM_TOKENS.labels("completion").inc(resp.usage.completion_tokens)
         return resp.choices[0].message
+
+    def chat_stream(self, messages: list[dict], tools: list[dict] | None = None) -> Iterator[tuple[str, Any]]:
+        """Versión en streaming: va devolviendo ("token", texto) según se genera y termina con
+        ("message", mensaje completo), igual que chat(). Así el panel puede mostrar la respuesta
+        mientras se escribe, en lugar de esperar a que esté entera."""
+        start = time.perf_counter()
+        content, calls, n_chunks = [], {}, 0
+        try:
+            for chunk in self.client.chat.completions.create(**self._kwargs(messages, tools), stream=True):
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                n_chunks += 1
+                if delta.content:
+                    content.append(delta.content)
+                    yield "token", delta.content
+                for tc in delta.tool_calls or []:  # las llamadas a herramientas llegan troceadas
+                    c = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                    c["id"] = tc.id or c["id"]
+                    if tc.function:
+                        c["name"] += tc.function.name or ""
+                        c["arguments"] += tc.function.arguments or ""
+        except Exception:
+            metrics.LLM_ERRORS.inc()
+            raise
+        finally:
+            metrics.LLM_LATENCY.observe(time.perf_counter() - start)
+            metrics.LLM_TOKENS.labels("completion").inc(n_chunks)  # aproximado: un fragmento ≈ un token
+        tool_calls = [SimpleNamespace(id=c["id"] or f"call_{i}", function=SimpleNamespace(name=c["name"], arguments=c["arguments"]))
+                      for i, c in sorted(calls.items())]
+        yield "message", SimpleNamespace(content="".join(content), tool_calls=tool_calls or None)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         resp = self.client.embeddings.create(model=self.embed_model, input=texts)

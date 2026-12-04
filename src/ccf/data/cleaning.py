@@ -25,7 +25,30 @@ def _parse_dt(value: str | None) -> datetime | None:
         return None
 
 
-def clean_fleet(raw: dict) -> FleetSnapshot:
+def station_names(raw: dict) -> dict[str, str]:
+    """Catálogo de estaciones de RadarDeTrenes → {código: nombre}.
+
+    Algunos trenes llegan solo con el código de estación (sin nombre); con este
+    catálogo se rellenan origen, destino y próxima parada.
+    """
+    out = {}
+    for s in raw.get("stations", []):
+        code, name = s.get("code"), (s.get("name") or "").strip()
+        if code is not None and name:
+            out[str(code).lstrip("0") or "0"] = name
+    return out
+
+
+def _station(t: dict, name_key: str, code_key: str, stations: dict[str, str]) -> str | None:
+    name = (t.get(name_key) or "").strip()
+    if name:
+        return name
+    code = str(t.get(code_key) or "").lstrip("0")
+    return stations.get(code) if code else None
+
+
+def clean_fleet(raw: dict, stations: dict[str, str] | None = None) -> FleetSnapshot:
+    stations = stations or {}
     by_id: dict[str, Train] = {}
     discarded = 0
     for t in raw.get("trains", []):
@@ -43,9 +66,9 @@ def clean_fleet(raw: dict) -> FleetSnapshot:
                 longitude=t["longitude"],
                 delay_min=max(0, int(delay)),
                 product=(t.get("productName") or "Desconocido").strip(),
-                origin=t.get("originName"),
-                destination=t.get("destinationName"),
-                next_station=t.get("nextStationName"),
+                origin=_station(t, "originName", "originCode", stations),
+                destination=_station(t, "destinationName", "destinationCode", stations),
+                next_station=_station(t, "nextStationName", "nextStationCode", stations),
                 corridor=t.get("corridor"),
                 line=t.get("line"),
                 speed_kmh=t.get("speedKmh"),

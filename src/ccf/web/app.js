@@ -36,7 +36,9 @@ const level = (d) => (d < 5 ? "ok" : d < state.threshold ? "leve" : "grave");
 const LEVEL_LABEL = { ok: "En hora", leve: "Con retraso", grave: "Retraso grave" };
 
 async function api(path, options = {}) {
-  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+  // Las consultas de datos tienen 20 s de margen; el chat y los análisis, 3 minutos (el modelo va en CPU).
+  const timeout = options.method === "POST" ? 180000 : 20000;
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(timeout), ...options });
   if (!res.ok) {
     let detail = res.statusText;
     try { detail = (await res.json()).detail || detail; } catch (_) { /* sin JSON */ }
@@ -114,11 +116,24 @@ function popupHTML(t) {
 }
 
 // ---------------------------------------------------------------- datos
+let failures = 0;
 async function refresh() {
+  // allSettled: si una petición falla o tarda, el resto del panel se actualiza igualmente.
+  const [st, tr, an, no, hi] = await Promise.allSettled([
+    api("/status"), api("/trains"), api("/anomalies"), api("/alerts"), api("/history?hours=4"),
+  ]);
+  if (st.status === "rejected") {
+    failures += 1;
+    if (failures >= 2) { setNet(false); toast(`Sin conexión con la API: ${st.reason.message}`); }
+    return;
+  }
+  failures = 0;
   try {
-    const [status, trains, anomalies, notices, history] = await Promise.all([
-      api("/status"), api("/trains"), api("/anomalies"), api("/alerts"), api("/history?hours=4"),
-    ]);
+    const status = st.value;
+    const trains = tr.status === "fulfilled" ? tr.value : state.trains;
+    const anomalies = an.status === "fulfilled" ? an.value : state.anomalies;
+    const notices = no.status === "fulfilled" ? no.value : state.notices;
+    const history = hi.status === "fulfilled" ? hi.value : state.history;
     state.status = status;
     state.threshold = status.umbral_min || 15;
     document.querySelectorAll(".thr").forEach((el) => { el.textContent = state.threshold; });
@@ -128,8 +143,8 @@ async function refresh() {
     setNet(true);
     render();
   } catch (err) {
-    setNet(false);
-    toast(`No se puede conectar con la API: ${err.message}`);
+    console.error(err);
+    toast(`Error al pintar el panel: ${err.message}`);
   }
 }
 
@@ -153,7 +168,8 @@ function render() {
   map.getSource("trenes")?.setData({ type: "FeatureCollection",
     features: trains.map((t) => ({ type: "Feature", geometry: { type: "Point", coordinates: [t.longitude, t.latitude] }, properties: t })) });
   renderFilters(); renderKpis(trains); renderDetail(trains); renderFollow(trains);
-  renderAlerts(); renderChart(); renderDonut(trains); renderSystemMini();
+  if (!state.explaining) renderAlerts();
+  renderChart(); renderDonut(trains); renderSystemMini();
 }
 
 function check(on, label, n, attr, swatch) {
@@ -162,7 +178,7 @@ function check(on, label, n, attr, swatch) {
 
 function renderFilters() {
   const byProduct = countBy(state.trains, "product");
-  const products = Object.entries(byProduct).sort((a, b) => b[1] - a[1]);
+  const products = Object.entries(byProduct).sort((a, b) => b[1] - a[1]).slice(0, 8);
   $("#f-product").innerHTML = check(state.offProducts.size === 0, "Todos", state.trains.length, 'data-all="product"') +
     products.map(([p, n]) => check(!state.offProducts.has(p), p, n, `data-product="${esc(p)}"`)).join("");
   const byLevel = countBy(state.trains, "level");
@@ -361,10 +377,12 @@ const segOn = (b) => b.parentElement.querySelectorAll("button").forEach((x) => x
 async function explain(i, btn) {
   const box = $(`#an-${i}`);
   btn.disabled = true; btn.textContent = "Analizando...";
-  box.classList.remove("hidden"); box.textContent = "El agente analista está consultando los protocolos.";
-  try { box.textContent = (await api("/anomalies/explain", { method: "POST", body: JSON.stringify({ index: i }) })).answer; }
-  catch (err) { box.textContent = `No se pudo analizar: ${err.message}`; }
-  finally { btn.disabled = false; btn.textContent = "Analizar"; }
+  box.classList.remove("hidden");
+  state.explaining = true;  // no repintar la lista mientras se escribe el análisis
+  const res = await streamAgent("/anomalies/explain/stream", { index: i }, box);
+  box.textContent = res.answer + (res.elapsed ? `  (${res.elapsed} s)` : "");
+  state.explaining = false;
+  btn.disabled = false; btn.textContent = "Analizar";
 }
 
 // ---------------------------------------------------------------- agente
@@ -376,20 +394,66 @@ $("#chat-form").addEventListener("submit", async (e) => {
   input.value = "";
   $("#suggest").classList.add("hidden");
   addMsg("user", q);
-  const typing = addMsg("bot typing", "Consultando datos y procedimientos...");
-  try {
-    const res = await api("/chat", { method: "POST", body: JSON.stringify({ question: q, history: state.chat.slice(-6) }) });
-    typing.remove();
-    const answer = res.answer.replace(/\n*Fuentes: .*$/s, "");
-    addMsg("bot", answer, res.sources, res.tools_used);
+  const live = addMsg("bot typing", "");
+  const res = await streamAgent("/chat/stream", { question: q, history: state.chat.slice(-6) }, live.querySelector(".bubble"));
+  live.remove();
+  if (res) {
+    addMsg("bot", res.answer.replace(/\n*Fuentes: .*$/s, ""), res.sources, res.tools_used, res.elapsed);
     state.chat.push({ role: "user", content: q }, { role: "assistant", content: res.answer });
-  } catch (err) {
-    typing.remove();
-    addMsg("bot", `No he podido responder: ${err.message}`);
   }
 });
 
-function addMsg(cls, text, sources = [], tools = []) {
+// Lee la respuesta del agente según se genera (NDJSON) y va pintando pasos y texto en `box`.
+async function streamAgent(path, body, box) {
+  const t0 = performance.now();
+  box.innerHTML = '<div class="steps"></div><div class="stream"></div><div class="elapsed"></div>';
+  const steps = box.querySelector(".steps"), out = box.querySelector(".stream"), clock = box.querySelector(".elapsed");
+  const timer = setInterval(() => { clock.textContent = `${Math.round((performance.now() - t0) / 1000)} s`; }, 500);
+  const addStep = (text) => {
+    steps.querySelectorAll(".step").forEach((s) => s.classList.add("done"));
+    const d = document.createElement("div");
+    d.className = "step";
+    d.textContent = text;
+    steps.appendChild(d);
+  };
+  addStep("Preparando datos y procedimientos");
+  try {
+    const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      signal: AbortSignal.timeout(300000) });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "", final = null;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const ev = JSON.parse(line);
+        if (ev.type === "step") addStep(ev.text);
+        else if (ev.type === "token") { out.textContent += ev.text; $("#chat-log").scrollTop = $("#chat-log").scrollHeight; }
+        else if (ev.type === "reset") out.textContent = "";
+        else if (ev.type === "error") throw new Error(ev.text);
+        else if (ev.type === "done") final = ev;
+      }
+    }
+    if (!final) throw new Error("respuesta incompleta");
+    final.elapsed = Math.round((performance.now() - t0) / 1000);
+    return final;
+  } catch (err) {
+    box.textContent = `No he podido responder: ${err.message}`;
+    box.closest(".msg")?.classList.remove("typing");
+    return { answer: `No he podido responder: ${err.message}`, sources: [], tools_used: [] };
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+function addMsg(cls, text, sources = [], tools = [], elapsed = null) {
   const wrap = document.createElement("div");
   wrap.className = "msg " + cls;
   const b = document.createElement("div");
@@ -398,13 +462,13 @@ function addMsg(cls, text, sources = [], tools = []) {
   if (sources?.length) {
     const s = document.createElement("div");
     s.className = "sources";
-    s.innerHTML = "<b>Fuentes:</b>" + sources.map((x) => `<span>${esc(x)}</span>`).join("");
+    s.innerHTML = "<b>Fuentes consultadas:</b>" + sources.map((x) => `<span>${esc(x)}</span>`).join("");
     b.appendChild(s);
   }
-  if (tools?.length) {
+  if (tools?.length || elapsed !== null) {
     const t = document.createElement("div");
     t.className = "tools";
-    t.textContent = "Herramientas: " + tools.join(", ");
+    t.textContent = [tools?.length ? "Herramientas: " + tools.join(", ") : "", elapsed !== null ? `${elapsed} s` : ""].filter(Boolean).join(" · ");
     b.appendChild(t);
   }
   const ts = document.createElement("div");
