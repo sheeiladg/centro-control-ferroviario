@@ -7,7 +7,6 @@ x-app: &app
     CCF_DB_PATH: /app/data/red.db
     CCF_INDEX_PATH: /app/data/rag_index.npz
     CCF_LLM_BASE_URL: ${CCF_LLM_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
-    CCF_API_URL: http://api:8000
   volumes:
     - datos:/app/data
   extra_hosts:
@@ -31,16 +30,6 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 15s
       retries: 5
-
-  ui:
-    <<: *app
-    command: streamlit run src/ccf/ui/app.py --server.port 8501 --server.address 0.0.0.0
-    environment:
-      CCF_API_URL: http://api:8000
-      CCF_GRAFANA_URL: http://localhost:3000
-    ports: ["8501:8501"]
-    depends_on:
-      api: {condition: service_healthy}
 
   prometheus:
     image: prom/prometheus:latest

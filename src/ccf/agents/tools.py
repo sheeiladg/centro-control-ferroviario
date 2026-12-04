@@ -40,13 +40,13 @@ class NetworkTools:
             "trenes_con_retraso_relevante": sum(t.delay_min >= self.threshold for t in trains),
             "retraso_medio_min": round(mean(t.delay_min for t in trains), 1),
             "por_producto": {p: {"trenes": len(d), "retraso_medio_min": round(mean(d), 1)}
-                             for p, d in sorted(by_product.items(), key=lambda x: -len(x[1]))[:10]},
+                             for p, d in sorted(by_product.items(), key=lambda x: -len(x[1]))[:6]},
         }
 
     def listar_anomalias(self) -> dict:
         found = detect_all(self.storage.latest_trains(), self.threshold, self._service_alerts())
         return {"anomalias": [{"tipo": a.kind, "gravedad": a.severity, "titulo": a.title, "detalle": a.detail}
-                              for a in found[:15]], "total": len(found)}
+                              for a in found[:8]], "total": len(found)}
 
     def buscar_tren(self, texto: str) -> dict:
         q = texto.lower().strip()[:50]
@@ -54,7 +54,7 @@ class NetworkTools:
                 if q in t.train_code.lower() or q in (t.origin or "").lower() or q in (t.destination or "").lower()]
         return {"trenes": [{"codigo": t.train_code, "producto": t.product, "origen": t.origin,
                             "destino": t.destination, "proxima_estacion": t.next_station,
-                            "retraso_min": t.delay_min, "dato_de": t.observed_at.isoformat()} for t in hits[:10]],
+                            "retraso_min": t.delay_min} for t in hits[:6]],
                 "total": len(hits)}
 
     def _service_alerts(self):
@@ -64,16 +64,15 @@ class NetworkTools:
         avisos = [a for a in self._service_alerts() if nucleo.lower() in a.nucleo.lower()]
         rows = self.storage.active_alerts(datetime.now(timezone.utc) - timedelta(hours=2))
         return {
-            "avisos_cercanias": [{"nucleo": a.nucleo, "lineas": a.lines, "texto": a.text[:500],
-                                  "desde": a.start.isoformat() if a.start else None} for a in avisos[:15]],
+            "avisos_cercanias": [{"nucleo": a.nucleo, "lineas": a.lines, "texto": a.text[:250]} for a in avisos[:8]],
             "incidencias_estaciones": [{"estacion": r["station_code"], "tipo": r["type"], "texto": r["text"]}
-                                       for r in rows[:15]],
+                                       for r in rows[:8]],
             "total": len(avisos) + len(rows),
             "fuente_datos": "Renfe Data (CC BY 4.0) y RadarDeTrenes",
         }
 
     def buscar_protocolo(self, consulta: str) -> dict:
-        results = self.kb.search(consulta[:300], k=3)
+        results = self.kb.search(consulta[:300], k=2)
         for chunk, _ in results:
             if chunk.citation not in self.cited:
                 self.cited.append(chunk.citation)

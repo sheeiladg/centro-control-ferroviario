@@ -53,19 +53,19 @@ class Agent:
     def __init__(self, llm: LLM, tools: NetworkTools, system_prompt: str, allowed_tools: list[str] | None = None) -> None:
         s = get_settings()
         self.llm, self.tools, self.system_prompt = llm, tools, system_prompt
-        self.max_steps, self.no_think = s.agent_max_steps, s.llm_disable_thinking
+        self.max_steps = s.agent_max_steps
         registry = tools.registry()
         self.registry = {k: v for k, v in registry.items() if allowed_tools is None or k in allowed_tools}
 
-    def run(self, question: str, history: list[dict] | None = None) -> AgentResult:
+    def run(self, question: str, history: list[dict] | None = None, context: str = "") -> AgentResult:
         verdict = check_input(question)
         if not verdict.allowed:
             return AgentResult(verdict.reply, blocked=True)
 
         self.tools.cited = []
-        user_msg = question + (" /no_think" if self.no_think else "")
-        messages = [{"role": "system", "content": self.system_prompt}, *(history or [])[-6:],
-                    {"role": "user", "content": user_msg}]
+        system = self.system_prompt + (f"\n\nEstado actual de la red (ya consultado, no hace falta pedirlo de nuevo):\n{context}" if context else "")
+        messages = [{"role": "system", "content": system}, *(history or [])[-4:],
+                    {"role": "user", "content": question}]
         schemas = [schema for schema, _ in self.registry.values()]
         used: list[str] = []
 
@@ -117,3 +117,20 @@ def alert_analyst(llm: LLM, tools: NetworkTools) -> Agent:
 
 def explain_anomaly(agent: Agent, anomaly: Anomaly) -> AgentResult:
     return agent.run(f"Anomalía detectada ({anomaly.severity}): {anomaly.title}. {anomaly.detail}")
+
+
+def network_context(tools: NetworkTools) -> str:
+    """Resumen compacto de la red que se mete en las instrucciones del asistente.
+
+    Así el modelo puede contestar las preguntas generales ("¿cómo va la red?")
+    en UNA sola llamada, sin tener que pedir herramientas. En CPU cada llamada
+    cuesta varios segundos, por lo que ahorrar llamadas es lo que más acelera.
+    """
+    resumen = tools.resumen_red()
+    if "error" in resumen:
+        return ""
+    anomalias = tools.listar_anomalias()
+    lineas = [f"Datos de {resumen['datos_de']}: {resumen['trenes_en_circulacion']} trenes, "
+              f"{resumen['trenes_con_retraso_relevante']} con retraso relevante, retraso medio {resumen['retraso_medio_min']} min."]
+    lineas += [f"- {a['gravedad']}: {a['titulo']}" for a in anomalias["anomalias"][:5]]
+    return "\n".join(lineas)

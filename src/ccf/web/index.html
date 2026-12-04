@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Centro de Control Ferroviario</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<!-- ============================================================ Cabecera -->
+<header class="top">
+  <div class="brand">
+    <div class="logo"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="13" rx="3"/><path d="M5 10h14M8 20l-2 2M16 20l2 2"/><circle cx="9" cy="13" r=".7"/><circle cx="15" cy="13" r=".7"/></svg></div>
+    <div>
+      <div class="brand-title">Centro de Control Ferroviario</div>
+      <div class="brand-sub">Red ferroviaria española · Monitorización en tiempo real con IA agéntica</div>
+    </div>
+  </div>
+  <nav class="nav">
+    <button class="on" data-view="monitor"><svg viewBox="0 0 24 24"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/></svg>Monitorización</button>
+    <button data-view="agents"><svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/></svg>Agentes IA</button>
+    <button data-view="rag"><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h6v18H6a2 2 0 0 1-2-2zM12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg>Procedimientos (RAG)</button>
+    <button data-view="system"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Sistema</button>
+  </nav>
+  <div class="top-right">
+    <div class="pill" id="net-pill"><span class="dot"></span><span id="net-text">Conectando</span></div>
+    <div class="clock"><div id="date">–</div><div class="time" id="time">--:--:--</div></div>
+  </div>
+</header>
+
+<!-- ============================================================ Vista: Monitorización -->
+<main class="view grid" id="view-monitor">
+  <!-- Columna izquierda -->
+  <aside class="left">
+    <label class="search card">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input id="search" type="search" placeholder="Buscar tren, estación o ciudad..." autocomplete="off">
+    </label>
+    <section class="card filters">
+      <div class="f-block" data-acc>
+        <button class="f-head">Tipo de servicio<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+        <div class="f-body" id="f-product"></div>
+      </div>
+      <div class="f-block" data-acc>
+        <button class="f-head">Estado<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+        <div class="f-body" id="f-level"></div>
+      </div>
+      <div class="f-block" data-acc>
+        <button class="f-head">Tipo de tráfico<svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
+        <div class="f-body" id="f-type"></div>
+      </div>
+    </section>
+    <section class="card follow">
+      <div class="card-head"><span>Trenes en seguimiento</span><span class="muted small" id="follow-hint">Marca con ★</span></div>
+      <div class="follow-list" id="follow-list"></div>
+    </section>
+  </aside>
+
+  <!-- Indicadores -->
+  <section class="kpis">
+    <div class="kpi card"><div class="kpi-ic violet"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="13" rx="3"/><path d="M5 10h14M8 20l-2 2M16 20l2 2"/></svg></div>
+      <div><div class="kpi-k">Trenes en circulación</div><div class="kpi-v"><span id="k-trains">–</span><span class="kpi-d" id="k-trains-d"></span></div></div></div>
+    <div class="kpi card"><div class="kpi-ic amber"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></div>
+      <div><div class="kpi-k">Con retraso</div><div class="kpi-v"><span id="k-delayed">–</span><span class="kpi-d amber" id="k-delayed-d"></span></div></div></div>
+    <div class="kpi card"><div class="kpi-ic red"><svg viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17h.01"/></svg></div>
+      <div><div class="kpi-k">Incidencias activas</div><div class="kpi-v"><span id="k-incid">–</span><span class="kpi-d red" id="k-incid-d"></span></div></div></div>
+    <div class="kpi card"><div class="kpi-ic violet"><svg viewBox="0 0 24 24"><circle cx="5" cy="18" r="2"/><circle cx="12" cy="9" r="2"/><circle cx="19" cy="14" r="2"/><path d="M6.5 16.5l4-6M13.6 10.3l3.8 2.5"/></svg></div>
+      <div><div class="kpi-k">Puntualidad global</div><div class="kpi-v"><span id="k-punct">–</span><span class="kpi-d green" id="k-punct-d"></span></div></div></div>
+  </section>
+
+  <!-- Mapa -->
+  <section class="mapcard card">
+    <div id="map"></div>
+    <div class="overlay detail">
+      <div class="ov-title">Detalle de la red</div>
+      <div class="seg" id="detail-seg"><button class="on" data-d="resumen">Resumen</button><button data-d="retrasos">Retrasos</button></div>
+      <div id="detail-body"></div>
+    </div>
+    <div class="overlay legend">
+      <div class="ov-title">Estado del tren</div>
+      <div class="lg"><i style="background:var(--ok)"></i>En hora</div>
+      <div class="lg"><i style="background:var(--leve)"></i>Con retraso (&lt; <span class="thr">15</span> min)</div>
+      <div class="lg"><i style="background:var(--grave)"></i>Retraso grave (≥ <span class="thr">15</span> min)</div>
+      <div class="lg"><i class="ring"></i>Afectado por una alerta</div>
+    </div>
+  </section>
+
+  <!-- Agente -->
+  <aside class="agent card">
+    <div class="agent-head">
+      <div class="spark"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></div>
+      <div><div class="agent-title">Agente de Operaciones</div><div class="muted small">IA agéntica · RAG · Procedimientos</div></div>
+      <span class="online" id="agent-dot"></span>
+    </div>
+    <div class="chat-log" id="chat-log">
+      <div class="msg bot"><div class="bubble">Hola. Puedo consultar el estado de la red, los trenes con retraso, las incidencias activas y los procedimientos de actuación. Solo consulto datos: no ejecuto acciones.</div></div>
+    </div>
+    <div class="suggest" id="suggest">
+      <button>¿Qué incidencias hay ahora y a qué trenes afectan?</button>
+      <button>¿Qué dice el protocolo ante un retraso grave?</button>
+    </div>
+    <form class="chat-form" id="chat-form">
+      <input id="chat-input" placeholder="Pregunta sobre la red, un tren o un procedimiento..." autocomplete="off" maxlength="1000">
+      <button type="submit" title="Enviar"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-6z"/></svg></button>
+    </form>
+  </aside>
+
+  <!-- Fila inferior -->
+  <section class="bottom">
+    <div class="card panel">
+      <div class="card-head"><span><svg class="ic red-s" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17h.01"/></svg>Incidencias y alertas</span>
+        <div class="seg small" id="alert-seg"><button class="on" data-a="anom">Anomalías</button><button data-a="avisos">Avisos</button></div></div>
+      <div class="alert-list" id="alert-list"></div>
+    </div>
+    <div class="card panel">
+      <div class="card-head"><span><svg class="ic" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Evolución del retraso medio</span></div>
+      <div class="chart-wrap"><svg id="chart-delay" class="chart"></svg><div class="chart-side" id="chart-side"></div></div>
+    </div>
+    <div class="card panel">
+      <div class="card-head"><span><svg class="ic" viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 7-9"/></svg>Puntualidad por tipo de servicio</span></div>
+      <div class="donut-wrap"><svg id="donut" viewBox="0 0 120 120"></svg><div class="donut-legend" id="donut-legend"></div></div>
+    </div>
+    <div class="card panel">
+      <div class="card-head"><span><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Sistema y agentes</span></div>
+      <div class="sys-list" id="sys-mini"></div>
+    </div>
+  </section>
+</main>
+
+<!-- ============================================================ Vista: Agentes -->
+<main class="view page hidden" id="view-agents">
+  <h2>Agentes IA</h2>
+  <p class="muted">Los agentes razonan con un modelo de lenguaje local y solo pueden usar herramientas de lectura. Estos son sus papeles, herramientas y límites.</p>
+  <div class="cols3">
+    <div class="card pad"><h3>Agente de Operaciones</h3><p class="muted">Responde en el chat a la persona operadora.</p>
+      <div class="lbl">Herramientas</div><ul><li>resumen_red</li><li>listar_anomalias</li><li>buscar_tren</li><li>incidencias_activas</li><li>buscar_protocolo</li></ul></div>
+    <div class="card pad"><h3>Analista de alertas</h3><p class="muted">Explica cada anomalía detectada y propone acciones según los protocolos.</p>
+      <div class="lbl">Herramientas</div><ul><li>buscar_protocolo</li><li>buscar_tren</li><li>incidencias_activas</li></ul></div>
+    <div class="card pad"><h3>Guardrails</h3>
+      <ul><li>Solo lectura: no puede actuar sobre trenes, horarios ni avisos.</li><li>Bloquea intentos de cambiar sus instrucciones.</li><li>Solo temas ferroviarios.</li><li>Máximo de pasos por pregunta.</li><li>Cita siempre la fuente de los procedimientos.</li></ul></div>
+  </div>
+  <h3 class="mt">Uso de herramientas</h3>
+  <div class="card pad" id="tool-usage"></div>
+</main>
+
+<!-- ============================================================ Vista: RAG -->
+<main class="view page hidden" id="view-rag">
+  <h2>Procedimientos (RAG)</h2>
+  <p class="muted">Documentos de la base de conocimiento. La búsqueda muestra exactamente los fragmentos que recuperaría el agente.</p>
+  <form class="rag-search" id="rag-form"><input id="rag-q" placeholder="Ej.: qué hacer ante un fallo de catenaria" maxlength="300"><button class="btn-primary">Buscar</button></form>
+  <div id="rag-results"></div>
+  <div class="cols3" id="rag-docs"></div>
+</main>
+
+<!-- ============================================================ Vista: Sistema -->
+<main class="view page hidden" id="view-system">
+  <h2>Sistema</h2>
+  <div class="cols3" id="sys-full"></div>
+  <h3 class="mt">Últimas ingestas</h3>
+  <div class="card pad" id="sys-runs"></div>
+  <p><a class="link" id="grafana-link" target="_blank" rel="noopener">Abrir el panel completo en Grafana</a></p>
+</main>
+
+<footer class="foot">© OpenStreetMap · © CARTO · Datos: Renfe y ADIF vía RadarDeTrenes · Renfe Data (CC BY 4.0) · Proyecto académico sin relación con Renfe ni Adif</footer>
+<div class="toast hidden" id="toast"></div>
+
+<script src="vendor/maplibre-gl.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -145,3 +145,14 @@ class Storage:
 
     def last_runs(self, limit: int = 20) -> list[sqlite3.Row]:
         return self.conn.execute("SELECT * FROM ingest_runs ORDER BY started_at DESC LIMIT ?", (limit,)).fetchall()
+
+    def delay_series(self, since: datetime, threshold: int) -> list[dict]:
+        """Evolución de la red: retraso medio y % de trenes retrasados por cada ingesta (minuto)."""
+        rows = self.conn.execute(
+            """SELECT substr(observed_at, 1, 16) AS minuto, COUNT(*) AS trenes, AVG(delay_min) AS retraso_medio,
+                      SUM(delay_min >= ?) AS retrasados, SUM(delay_min < 5) AS puntuales
+               FROM train_obs WHERE observed_at >= ? GROUP BY minuto ORDER BY minuto""",
+            (threshold, since.isoformat())).fetchall()
+        return [{"t": r["minuto"], "trenes": r["trenes"], "retraso_medio": round(r["retraso_medio"], 2),
+                 "pct_retrasados": round(100 * r["retrasados"] / r["trenes"], 1),
+                 "pct_puntuales": round(100 * r["puntuales"] / r["trenes"], 1)} for r in rows]

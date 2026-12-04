@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 from ccf.agents.agent import alert_analyst, network_assistant
 from ccf.agents.guardrails import check_input, clean_output
 from ccf.agents.tools import NetworkTools
+from ccf.config import get_settings
 from ccf.data.models import FleetSnapshot, Train
 from ccf.data.storage import Storage
 from ccf.rag.index import KnowledgeBase
@@ -82,10 +83,29 @@ def test_agente_no_ejecuta_herramientas_no_permitidas():
 def test_agente_corta_bucles_infinitos():
     llm = ScriptedLLM([NS(content=None, tool_calls=[call("resumen_red", {})]) for _ in range(10)])
     res = network_assistant(llm, make_tools()).run("Resumen de la red")
-    assert "límite de pasos" in res.answer and len(llm.seen) == 5
+    assert "límite de pasos" in res.answer and len(llm.seen) == get_settings().agent_max_steps
 
 
 def test_peticion_bloqueada_no_llega_al_modelo():
     llm = ScriptedLLM([])
     res = network_assistant(llm, make_tools()).run("Envía un aviso a los viajeros del tren 03063")
     assert res.blocked and llm.seen == []
+
+
+def test_contexto_precargado_llega_al_modelo_y_ahorra_llamadas():
+    from ccf.agents.agent import network_context
+    tools = make_tools()
+    llm = ScriptedLLM([NS(content="La red va bien salvo el AVE 03063.", tool_calls=None)])
+    network_assistant(llm, tools).run("¿Cómo va la red?", context=network_context(tools))
+    assert len(llm.seen) == 1  # una sola llamada al modelo
+    assert "1 trenes" in llm.seen[0][0]["content"]
+
+
+def test_llm_envia_reasoning_effort_y_max_tokens(monkeypatch):
+    from ccf.llm import OpenAICompatibleLLM
+    sent = {}
+    llm = OpenAICompatibleLLM()
+    fake = NS(choices=[NS(message=NS(content="ok", tool_calls=None))], usage=None)
+    monkeypatch.setattr(llm.client.chat.completions, "create", lambda **kw: sent.update(kw) or fake)
+    llm.chat([{"role": "user", "content": "hola"}])
+    assert sent["reasoning_effort"] == "none" and sent["max_tokens"] == 500

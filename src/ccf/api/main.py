@@ -1,4 +1,4 @@
-"""API del centro de control (FastAPI).
+"""API del centro de control (FastAPI). También sirve el panel web (carpeta web/).
 
 Separa la lógica (datos, agentes) de la interfaz: el panel web solo habla
 con esta API. Además expone /metrics para Prometheus.
@@ -8,14 +8,16 @@ Arranque:  uvicorn ccf.api.main:app --reload
 import logging
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from statistics import mean
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from ccf import metrics
-from ccf.agents.agent import alert_analyst, explain_anomaly, network_assistant
+from ccf.agents.agent import alert_analyst, explain_anomaly, network_assistant, network_context
 from ccf.agents.tools import NetworkTools
 from ccf.analysis.anomalies import detect_all
 from ccf.config import get_settings
@@ -140,10 +142,46 @@ def ingest_runs(svc: Services = Depends(get_services)):
     return [dict(r) for r in svc.storage.last_runs(30)]
 
 
+@app.get("/history")
+def history(hours: int = Query(4, ge=1, le=48), svc: Services = Depends(get_services)):
+    """Serie temporal para la gráfica de evolución del retraso."""
+    return svc.storage.delay_series(datetime.now(timezone.utc) - timedelta(hours=hours), svc.threshold)
+
+
+@app.get("/procedures")
+def procedures(svc: Services = Depends(get_services)):
+    """Documentos de la base de conocimiento (RAG) con sus apartados."""
+    docs: dict[str, list[str]] = {}
+    for c in svc.kb.chunks:
+        sections = docs.setdefault(c.source, [])
+        if c.section not in sections:
+            sections.append(c.section)
+    out = []
+    for name, sections in docs.items():
+        path = Path(get_settings().docs_dir) / name
+        title = next((ln[2:].strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.startswith("# ")), name) \
+            if path.exists() else name
+        out.append({"documento": name, "titulo": title, "apartados": [s for s in sections if s != title]})
+    return out
+
+
+@app.get("/procedures/search")
+def procedures_search(q: str = Query(min_length=2, max_length=300), svc: Services = Depends(get_services)):
+    """Búsqueda directa en el RAG (sin pasar por el modelo): muestra qué recuperaría el agente."""
+    return [{"fuente": c.citation, "texto": c.text, "puntuacion": round(score, 3)} for c, score in svc.kb.search(q, k=4)]
+
+
+@app.get("/ui-config")
+def ui_config():
+    return {"grafana_url": get_settings().grafana_url, "umbral_min": get_settings().delay_alert_min}
+
+
 @app.post("/chat")
 def chat(req: ChatRequest, svc: Services = Depends(get_services)):
     try:
-        res = network_assistant(svc.llm, svc.tools()).run(req.question, [t.model_dump() for t in req.history])
+        tools = svc.tools()
+        res = network_assistant(svc.llm, tools).run(req.question, [t.model_dump() for t in req.history],
+                                                    context=network_context(tools))
     except Exception as exc:
         log.exception("Error en el chat")
         raise HTTPException(503, f"El modelo de IA no está disponible: {exc}") from exc
@@ -167,3 +205,8 @@ def explain(req: ExplainRequest, svc: Services = Depends(get_services)):
 @app.get("/metrics")
 def prometheus_metrics():
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+# ---- panel web ----------------------------------------------------------------
+# Se monta al final para que las rutas de la API tengan prioridad.
+app.mount("/", StaticFiles(directory=Path(__file__).parents[1] / "web", html=True), name="web")

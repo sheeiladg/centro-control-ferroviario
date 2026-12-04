@@ -25,12 +25,15 @@ class OpenAICompatibleLLM:
     def __init__(self) -> None:
         s = get_settings()
         self.model, self.embed_model = s.llm_model, s.embed_model
+        self.reasoning_effort, self.max_tokens = s.llm_reasoning_effort, s.llm_max_tokens
         self.client = OpenAI(base_url=s.llm_base_url, api_key=s.llm_api_key, timeout=s.llm_timeout_s)
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None):
         start = time.perf_counter()
         try:
-            kwargs = {"model": self.model, "messages": messages, "temperature": 0.1}
+            kwargs = {"model": self.model, "messages": messages, "temperature": 0.1, "max_tokens": self.max_tokens}
+            if self.reasoning_effort:
+                kwargs["reasoning_effort"] = self.reasoning_effort
             if tools:
                 kwargs["tools"] = tools
             resp = self.client.chat.completions.create(**kwargs)

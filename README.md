@@ -13,14 +13,14 @@ lenguaje natural tanto el estado de la red como los protocolos de actuación.
 | **Detección** | Tres detectores explicables de anomalías | `src/ccf/analysis/` |
 | **RAG** | Base de conocimiento sobre los protocolos, con citas a la fuente | `src/ccf/rag/`, `docs/protocolos/` |
 | **Agentes** | Asistente (chat) y analista de alertas, con herramientas de solo lectura y guardrails | `src/ccf/agents/` |
-| **API** | FastAPI: estado, trenes, anomalías, chat y `/metrics` | `src/ccf/api/` |
-| **UI** | Streamlit: mapa, alertas, chat y monitorización | `src/ccf/ui/` |
+| **API** | FastAPI: estado, trenes, anomalías, histórico, RAG, chat y `/metrics` | `src/ccf/api/` |
+| **UI** | Panel web (HTML, CSS y JavaScript con MapLibre) servido por la propia API: mapa, filtros, alertas, gráficas y agente | `src/ccf/web/` |
 | **Monitorización** | Prometheus + panel de Grafana (sistema, modelo y dato de la red) | `monitoring/` |
 | **Contenedores** | Toda la aplicación con `docker compose up` | `Dockerfile`, `docker-compose.yml` |
 | **CI** | GitHub Actions: lint, pruebas y construcción de la imagen | `.github/workflows/ci.yml` |
 
 ```
-fuentes (APIs) ──► ingesta + limpieza ──► SQLite ──► API (FastAPI) ──► Panel (Streamlit)
+fuentes (APIs) ──► ingesta + limpieza ──► SQLite ──► API (FastAPI) ──► Panel web (MapLibre)
                                             │            │  ▲
                         protocolos ─► índice RAG ──► agentes ─► modelo de IA (Ollama)
                                                          │
@@ -37,8 +37,6 @@ fuentes (APIs) ──► ingesta + limpieza ──► SQLite ──► API (Fast
   (Se puede usar cualquier API compatible con OpenAI cambiando `CCF_LLM_*` en `.env`.)
 - **Opción A (recomendada):** Docker Desktop.
 - **Opción B:** Python 3.11 o superior.
-  En Windows sobre ARM (Snapdragon) Streamlit no tiene todas sus dependencias
-  compiladas para ARM: usa la opción A o instala Python x64.
 
 ## Puesta en marcha
 
@@ -49,8 +47,8 @@ cp .env.example .env
 docker compose up --build
 ```
 
-- Panel: http://localhost:8501
-- API: http://localhost:8000/docs
+- Panel: http://localhost:8000
+- Documentación de la API: http://localhost:8000/docs
 - Grafana: http://localhost:3000 (panel "Centro de control ferroviario")
 - Prometheus: http://localhost:9090
 
@@ -59,17 +57,48 @@ docker compose up --build
 ```bash
 python -m venv .venv
 .venv\Scripts\activate            # Windows  (Linux/Mac: source .venv/bin/activate)
-pip install -e ".[api,ui,dev]"
+pip install -e ".[api,dev]"
 cp .env.example .env
 
 python -m ccf.data.ingest --loop   # terminal 1: ingesta continua
 python -m ccf.rag.index            # una vez: crea el índice de protocolos
-uvicorn ccf.api.main:app           # terminal 2: API
-streamlit run src/ccf/ui/app.py    # terminal 3: panel
+uvicorn ccf.api.main:app           # terminal 2: API y panel en http://localhost:8000
 ```
 
 Sin conexión a las APIs se pueden cargar datos **sintéticos** de demostración:
 `python scripts/datos_demo.py`.
+
+## Panel web
+
+El panel es una página estática (`src/ccf/web/`) que consulta la API cada 30 segundos:
+
+- **Monitorización:** indicadores, mapa con los trenes coloreados por retraso, filtros
+  por servicio, estado y tipo de tráfico, trenes en seguimiento, alertas con análisis
+  del agente, evolución del retraso medio, puntualidad por servicio y estado del sistema.
+- **Agentes IA:** papel, herramientas y límites de cada agente, y uso de herramientas.
+- **Procedimientos (RAG):** documentos de la base de conocimiento y búsqueda directa
+  que muestra los fragmentos que recuperaría el agente.
+- **Sistema:** métricas de la API y del modelo, y últimas ingestas.
+
+MapLibre GL JS (licencia BSD-3) se incluye en `src/ccf/web/vendor/` para no depender
+de una CDN. El contorno de provincias procede del proyecto
+[click_that_hood](https://github.com/codeforgermany/click_that_hood), simplificado.
+
+## Rendimiento con modelos locales (CPU)
+
+En un portátil sin GPU compatible el modelo corre en el procesador, así que cada
+llamada cuesta varios segundos. Medidas aplicadas:
+
+- **Sin razonamiento interno:** `CCF_LLM_REASONING_EFFORT=none` desactiva el modo
+  "thinking" de qwen3, que genera cientos de tokens antes de responder.
+- **Respuestas acotadas:** `CCF_LLM_MAX_TOKENS=500`.
+- **Menos llamadas por pregunta:** el asistente recibe ya un resumen del estado de
+  la red, de modo que las preguntas generales se responden en una sola llamada.
+- **Resultados de herramientas recortados:** menos texto que el modelo tiene que leer.
+- **Modelo cargado en memoria:** variable de Windows `OLLAMA_KEEP_ALIVE=1h`.
+- **Modelo más pequeño (opcional):** `CCF_LLM_MODEL=qwen3:4b`, unas dos veces más rápido.
+
+La latencia de cada llamada al modelo se ve en la pestaña *Monitorización* y en Grafana.
 
 ## Pruebas
 

@@ -50,3 +50,19 @@ def test_metricas_expuestas():
     client.get("/status")
     text = client.get("/metrics").text
     assert "ccf_trains_active 4.0" in text and "ccf_http_requests_total" in text
+
+
+def test_panel_web_se_sirve_desde_la_api():
+    r = client.get("/")
+    assert r.status_code == 200 and "Centro de Control Ferroviario" in r.text
+    assert client.get("/app.js").status_code == 200
+    assert client.get("/vendor/maplibre-gl.js").status_code == 200
+
+
+def test_historico_y_procedimientos():
+    serie = client.get("/history?hours=2").json()
+    assert serie and {"t", "retraso_medio", "pct_puntuales"} <= set(serie[0])
+    docs = client.get("/procedures").json()
+    assert any(d["documento"] == "01_protocolo_retrasos.md" for d in docs)
+    hits = client.get("/procedures/search", params={"q": "retraso grave"}).json()
+    assert hits and "fuente" in hits[0]

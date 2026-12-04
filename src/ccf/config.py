@@ -19,15 +19,16 @@ class Settings(BaseSettings):
     http_timeout_s: float = 15.0
     # Cualquier servidor compatible con la API de OpenAI. Por defecto, Ollama en local.
     llm_base_url: str = "http://localhost:11434/v1"
-    api_url: str = "http://localhost:8000"          # usada por el panel web
     grafana_url: str = "http://localhost:3000"
     llm_api_key: str = "ollama"  # Ollama ignora la clave, pero el cliente necesita una
     llm_model: str = "qwen3:8b"
     embed_model: str = "nomic-embed-text"
     llm_timeout_s: float = 120.0
-    agent_max_steps: int = 5
-    # qwen3 "piensa" en voz alta antes de responder; desactivarlo lo hace mucho más rápido en CPU
-    llm_disable_thinking: bool = True
+    agent_max_steps: int = 4
+    # qwen3 "piensa" en voz alta antes de responder. En CPU eso multiplica el tiempo de respuesta.
+    # "none" lo desactiva en Ollama; déjalo vacío si tu proveedor no admite reasoning_effort.
+    llm_reasoning_effort: str = "none"
+    llm_max_tokens: int = 500          # respuestas cortas = respuestas rápidas
     docs_dir: str = "docs/protocolos"
     index_path: str = "data/rag_index.npz"
 
