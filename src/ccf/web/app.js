@@ -23,7 +23,7 @@ const CITIES = [
 const state = {
   threshold: 15, trains: [], anomalies: [], notices: [], history: [], status: null,
   offProducts: new Set(), offLevels: new Set(), offTypes: new Set(),
-  search: "", detailTab: "resumen", alertTab: "anom", chat: [],
+  search: "", detailTab: "resumen", alertTab: "anom", chat: [], view: "monitor", anHours: 12, anHistory: [],
   follow: new Set(JSON.parse(localStorage.getItem("ccf-follow") || "[]")),
 };
 
@@ -66,22 +66,46 @@ tick(); setInterval(tick, 1000);
 // ---------------------------------------------------------------- mapa
 const map = new maplibregl.Map({
   container: "map", center: [-3.6, 40.1], zoom: 5.35, attributionControl: false,
+  // Mapa base propio, sin servicios externos ni claves: países de Natural Earth (dominio público)
+  // y provincias de España, servidos por la propia API. Funciona también sin Internet.
   style: {
     version: 8,
-    sources: { carto: { type: "raster", tileSize: 256,
-      tiles: ["a", "b", "c", "d"].map((s) => `https://${s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png`) } },
+    sources: {
+      paises: { type: "geojson", data: "paises.geojson" },
+      provincias: { type: "geojson", data: "provincias.geojson" },
+      // Red ferroviaria: líneas de Natural Earth (dominio público), recortadas a España.
+      red: { type: "geojson", data: "red.geojson" },
+    },
     layers: [
-      { id: "fondo", type: "background", paint: { "background-color": "#070a14" } },
-      { id: "carto", type: "raster", source: "carto", paint: { "raster-opacity": 0.85 } },
+      { id: "mar", type: "background", paint: { "background-color": "#060912" } },
+      { id: "tierra", type: "fill", source: "paises", paint: { "fill-color": ["case", ["get", "es"], "#10152a", "#0c1020"] } },
+      { id: "fronteras", type: "line", source: "paises", paint: { "line-color": "#2a3256", "line-width": 0.9 } },
+      { id: "prov-fill", type: "fill", source: "provincias", paint: { "fill-color": "#121831", "fill-opacity": 0.6 } },
+      { id: "prov-line", type: "line", source: "provincias", paint: { "line-color": "#232a4a", "line-width": 0.6 } },
+      { id: "red-glow", type: "line", source: "red", layout: { "line-cap": "round", "line-join": "round" },
+        filter: ["get", "principal"],
+        paint: { "line-color": "#7c5cf4", "line-width": ["interpolate", ["linear"], ["zoom"], 5, 5, 10, 10], "line-blur": 4, "line-opacity": 0.5 } },
+      { id: "red", type: "line", source: "red", layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": ["case", ["get", "principal"], "#a48cff", "#4a4380"],
+          "line-width": ["interpolate", ["linear"], ["zoom"], 5, ["case", ["get", "principal"], 1.6, 0.6], 10, ["case", ["get", "principal"], 3.2, 1.4]],
+          "line-opacity": ["case", ["get", "principal"], 0.95, 0.35] } },
     ],
   },
 });
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+// Botón para volver a ver toda la península
+map.addControl({
+  onAdd() {
+    const box = document.createElement("div");
+    box.className = "maplibregl-ctrl maplibregl-ctrl-group";
+    box.innerHTML = '<button type="button" title="Ver toda la red" class="recenter"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>';
+    box.querySelector("button").onclick = () => map.flyTo({ center: [-3.6, 40.1], zoom: 5.35 });
+    return box;
+  },
+  onRemove() {},
+}, "top-right");
 
-map.on("load", async () => {
-  map.addSource("provincias", { type: "geojson", data: "provincias.geojson" });
-  map.addLayer({ id: "prov-fill", type: "fill", source: "provincias", paint: { "fill-color": "#11162a", "fill-opacity": 0.55 } });
-  map.addLayer({ id: "prov-line", type: "line", source: "provincias", paint: { "line-color": "#262d4d", "line-width": 0.7 } });
+map.on("load", () => {
 
   map.addSource("trenes", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
   map.addLayer({ id: "trenes-glow", type: "circle", source: "trenes",
@@ -107,8 +131,7 @@ map.on("load", async () => {
   map.on("mousemove", "trenes", (e) => { map.getCanvas().style.cursor = "pointer"; popup.setLngLat(e.features[0].geometry.coordinates).setHTML(popupHTML(e.features[0].properties)).addTo(map); });
   map.on("mouseleave", "trenes", () => { map.getCanvas().style.cursor = ""; popup.remove(); });
 
-  await refresh();
-  setInterval(refresh, REFRESH_MS);
+  if (state.trains.length) render();  // si los datos llegaron antes que el mapa, se pintan ahora
 });
 
 function popupHTML(t) {
@@ -118,6 +141,12 @@ function popupHTML(t) {
 
 // ---------------------------------------------------------------- datos
 let failures = 0;
+// Los datos se piden desde el principio, sin esperar al mapa. Si una petición falla
+// (p. ej. la API aún está arrancando), se reintenta a los 5 s en vez de a los 30 s.
+async function refreshLoop() {
+  try { await refresh(); } catch (err) { console.error(err); }
+  setTimeout(refreshLoop, failures ? 5000 : REFRESH_MS);
+}
 async function refresh() {
   // allSettled: si una petición falla o tarda, el resto del panel se actualiza igualmente.
   const [st, tr, an, no, hi] = await Promise.allSettled([
@@ -173,7 +202,8 @@ function render() {
     features: trains.map((t) => ({ type: "Feature", geometry: { type: "Point", coordinates: [t.longitude, t.latitude] }, properties: t })) });
   renderFilters(); renderKpis(trains); renderDetail(trains); renderFollow(trains);
   if (!state.explaining) renderAlerts();
-  renderChart(); renderDonut(trains); renderSystemMini();
+  renderChart(); renderDonut(trains);
+  if (state.view === "analytics") renderAnalytics();
 }
 
 function check(on, label, n, attr, swatch) {
@@ -246,47 +276,98 @@ function renderFollow(trains) {
 function renderAlerts() {
   const box = $("#alert-list");
   if (state.alertTab === "anom") {
-    box.innerHTML = state.anomalies.length ? state.anomalies.map((a, i) => `
+    const when = state.status?.datos_de ? hhmm(state.status.datos_de) : "";
+    box.innerHTML = state.anomalies.length ? state.anomalies.map((a, i) => {
+      const delays = state.trains.filter((t) => a.train_ids?.includes(t.id)).map((t) => t.delay_min);
+      const worst = delays.length ? Math.max(...delays) : null;
+      return `
       <div class="al">
         <span class="aic ${esc(a.severity)}">${ICON.warn}</span>
         <span class="t">${esc(a.title)}</span>
-        <span class="act"><button class="mini" data-explain="${i}">Analizar</button>${a.train_ids?.length ? `<button class="mini" data-locate="${i}">Ver</button>` : ""}</span>
+        <span class="meta">${worst !== null ? `<span class="chip ${level(worst)}">+${esc(worst)} min</span>` : `<span class="chip info">${esc(KIND_LABELS[a.kind] || a.kind)}</span>`}<span class="when">${esc(when)}</span></span>
         <span class="d">${esc(KIND_LABELS[a.kind] || a.kind)} · ${esc(a.detail)}</span>
+        <span class="act"><button class="mini" data-explain="${i}">Analizar con IA</button>${a.train_ids?.length ? `<button class="mini" data-locate="${i}">Ver en el mapa</button>` : ""}</span>
         <div class="analysis hidden" id="an-${i}"></div>
-      </div>`).join("") : '<div class="empty">Sin situaciones anómalas.</div>';
+      </div>`;
+    }).join("") : '<div class="empty">Sin situaciones anómalas.</div>';
   } else {
     box.innerHTML = state.notices.length ? state.notices.slice(0, 40).map((n) => `
       <div class="al"><span class="aic info">${ICON.info}</span>
-        <span class="t">Cercanías ${esc(n.nucleo)} · ${esc(n.lines.join(", ") || "general")}</span><span></span>
+        <span class="t">Cercanías ${esc(n.nucleo)} · ${esc(n.lines.join(", ") || "general")}</span>
+        <span class="meta"><span class="chip info">Aviso</span></span>
         <span class="d" title="${esc(n.text)}">${esc(n.text)}</span></div>`).join("") : '<div class="empty">No hay avisos activos.</div>';
   }
 }
 
+// Gráfica de línea con rejilla, puntos y horas. La usan el panel principal y la vista Analítica.
+function lineChart(svg, pts, key, { unit = "", min0 = true, color = "#a78bfa", id = "g" } = {}) {
+  const W = svg.clientWidth || 300, H = svg.clientHeight || 150, L = 38, B = 20, T = 10, R = 14;
+  if (pts.length < 2) { svg.innerHTML = `<text x="${L}" y="${H / 2}">El histórico aparecerá tras varias ingestas.</text>`; return; }
+  const ys = pts.map((p) => p[key]);
+  const hi = Math.max(...ys), lo = min0 ? 0 : Math.min(...ys);
+  const span = Math.max(hi - lo, 1);
+  const stepY = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].find((s) => span / s <= 5) || 1000;
+  const yMin = min0 ? 0 : Math.floor(lo / stepY) * stepY, yMax = Math.max(yMin + stepY, Math.ceil(hi / stepY) * stepY);
+  const x = (i) => L + (i * (W - L - R)) / (pts.length - 1);
+  const y = (v) => T + (H - T - B) * (1 - (v - yMin) / (yMax - yMin));
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`).join("");
+  let grid = "";
+  for (let v = yMin; v <= yMax + 1e-9; v += stepY) grid += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#1c2440"/><text x="${L - 6}" y="${y(v) + 3}" text-anchor="end">${fmt(v)}${unit}</text>`;
+  const every = Math.max(1, Math.ceil(pts.length / Math.max(2, Math.floor((W - L - R) / 52))));
+  const tick = (i) => i === pts.length - 1 || (i % every === 0 && pts.length - 1 - i >= every);
+  const labels = pts.map((p, i) => (tick(i) ? `<text x="${x(i)}" y="${H - 4}" text-anchor="${i === pts.length - 1 ? "end" : "middle"}">${hhmm(p.t + "Z")}</text>` : "")).join("");
+  const dots = pts.map((p, i) => (tick(i) ? `<circle cx="${x(i)}" cy="${y(p[key])}" r="3" fill="${color}" stroke="#0f1424" stroke-width="1.5"/>` : "")).join("");
+  svg.innerHTML = `<defs><linearGradient id="${id}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity=".40"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+    ${grid}<path d="${line}L${x(pts.length - 1)},${y(yMin)}L${x(0)},${y(yMin)}Z" fill="url(#${id})"/>
+    <path d="${line}" stroke="${color}" stroke-width="2.2" fill="none"/>${dots}${labels}`;
+}
+
 function renderChart() {
-  const svg = $("#chart-delay");
   const pts = state.history;
-  const W = svg.clientWidth || 300, H = svg.clientHeight || 150, L = 26, B = 18, T = 8, R = 6;
-  if (pts.length < 2) {
-    svg.innerHTML = `<text x="${L}" y="${H / 2}">El histórico aparecerá tras varias ingestas.</text>`;
-  } else {
-    const ys = pts.map((p) => p.retraso_medio);
-    const yMax = Math.max(5, Math.ceil(Math.max(...ys) / 5) * 5);
-    const x = (i) => L + (i * (W - L - R)) / (pts.length - 1);
-    const y = (v) => T + (H - T - B) * (1 - v / yMax);
-    const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.retraso_medio).toFixed(1)}`).join("");
-    const grid = [0, 0.5, 1].map((f) => `<line x1="${L}" x2="${W - R}" y1="${y(yMax * f)}" y2="${y(yMax * f)}" stroke="#1f2740"/><text x="2" y="${y(yMax * f) + 3}">${fmt(yMax * f)}</text>`).join("");
-    const step = Math.max(1, Math.floor(pts.length / 4));
-    const labels = pts.map((p, i) => (i % step === 0 ? `<text x="${x(i) - 12}" y="${H - 3}">${hhmm(p.t + "Z")}</text>` : "")).join("");
-    svg.innerHTML = `<defs><linearGradient id="ga" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#8b6cf6" stop-opacity=".45"/><stop offset="1" stop-color="#8b6cf6" stop-opacity="0"/></linearGradient></defs>
-      ${grid}<path d="${line}L${x(pts.length - 1)},${y(0)}L${x(0)},${y(0)}Z" fill="url(#ga)"/>
-      <path d="${line}" stroke="#a78bfa" stroke-width="2" fill="none"/>
-      <circle cx="${x(pts.length - 1)}" cy="${y(ys.at(-1))}" r="3.5" fill="#c4b5fd"/>${labels}`;
-  }
+  lineChart($("#chart-delay"), pts, "retraso_medio", { id: "ga" });
   const cur = pts.at(-1)?.retraso_medio ?? state.status?.retraso_medio ?? 0;
   const ref = pts.find((p) => Date.now() - new Date(p.t + "Z") <= 3600e3) || pts[0];
   const d = ref ? cur - ref.retraso_medio : 0;
   $("#chart-side").innerHTML = `<div class="big">${fmt(cur, 1)} min</div><div class="muted small">actual</div>
     ${ref ? `<div class="delta" style="color:${d <= 0 ? "var(--ok)" : "var(--grave)"}">${d <= 0 ? "↓" : "↑"} ${fmt(Math.abs(d), 1)} min</div><div class="muted small">vs. hace 1 h</div>` : ""}`;
+}
+
+// ---------------------------------------------------------------- analítica
+function bars(el, rows, unit = "", colorFn = () => "var(--violet)") {
+  const max = Math.max(1, ...rows.map((r) => r[1]));
+  el.innerHTML = rows.length ? rows.map(([k, v, extra]) => `<div class="bar"><span class="bk" title="${esc(k)}">${esc(k)}</span>
+    <span class="bt"><i style="width:${(100 * v) / max}%;background:${colorFn(v)}"></i></span><b>${fmt(v, unit === " min" ? 1 : 0)}${unit}</b>${extra ? `<span class="muted small">${esc(extra)}</span>` : ""}</div>`).join("")
+    : '<div class="empty">Sin datos todavía.</div>';
+}
+
+async function loadAnalytics() {
+  try { state.anHistory = await api(`/history?hours=${state.anHours}`); } catch (err) { toast(err.message); }
+  renderAnalytics();
+}
+
+function renderAnalytics() {
+  const trains = state.trains, h = state.anHistory;
+  const avg = (arr) => (arr.length ? arr.reduce((s, t) => s + t.delay_min, 0) / arr.length : 0);
+  const groupAvg = (key, minN) => Object.entries(trains.reduce((acc, t) => { const k = t[key]; if (k) (acc[k] ||= []).push(t); return acc; }, {}))
+    .filter(([, arr]) => arr.length >= minN).map(([k, arr]) => [k, avg(arr), `${arr.length} trenes`]).sort((a, b) => b[1] - a[1]);
+  const corridors = groupAvg("corridor", 3);
+  const punct = trains.length ? (100 * trains.filter((t) => t.delay_min < 5).length) / trains.length : 0;
+  const firstP = h[0]?.pct_puntuales;
+  const kpis = [
+    ["Retraso medio actual", `${fmt(avg(trains), 1)} min`, ""],
+    ["Puntualidad (< 5 min)", `${fmt(punct, 1)} %`, firstP !== undefined ? `${punct - firstP >= 0 ? "↑" : "↓"} ${fmt(Math.abs(punct - firstP), 1)} p.p. en ${state.anHours} h` : ""],
+    [`Retraso grave (≥ ${state.threshold} min)`, fmt(trains.filter((t) => t.level === "grave").length), "trenes ahora"],
+    ["Corredor más afectado", corridors[0]?.[0] || "–", corridors[0] ? `${fmt(corridors[0][1], 1)} min de media` : ""],
+  ];
+  $("#an-kpis").innerHTML = kpis.map(([k, v, d]) => `<div class="card pad"><div class="muted small">${esc(k)}</div><div class="bigv ellip" title="${esc(v)}">${esc(v)}</div><div class="muted small">${esc(d)}</div></div>`).join("");
+  lineChart($("#an-punct"), h, "pct_puntuales", { unit: "%", min0: false, color: "#2fca72", id: "gp" });
+  lineChart($("#an-trains"), h, "trenes", { min0: false, color: "#8b6cf6", id: "gt" });
+  const sev = (v) => (v < 5 ? COLORS.ok : v < state.threshold ? COLORS.leve : COLORS.grave);
+  bars($("#an-products"), groupAvg("product", 1).slice(0, 8), " min", sev);
+  bars($("#an-corridors"), corridors.slice(0, 8), " min", sev);
+  const buckets = [["0–4 min", 0, 5], ["5–9 min", 5, 10], ["10–14 min", 10, 15], ["15–29 min", 15, 30], ["30–59 min", 30, 60], ["60 min o más", 60, 1e9]];
+  bars($("#an-hist"), buckets.map(([k, a, b]) => [k, trains.filter((t) => t.delay_min >= a && t.delay_min < b).length]), "",
+    (v) => "var(--violet)");
 }
 
 function renderDonut(trains) {
@@ -328,20 +409,6 @@ async function metrics() {
   };
 }
 
-async function renderSystemMini() {
-  try {
-    const m = await metrics();
-    const rows = [
-      ["Peticiones a la API", fmt(m.req)],
-      ["Latencia media del modelo", m.lat === null ? "–" : `${fmt(m.lat, 1)} s`],
-      ["Errores (5xx)", m.req ? `${fmt((100 * m.err5) / m.req, 1)} %` : "0 %"],
-      ["Uso del modelo (tokens)", fmt(m.tokens)],
-      ["Bloqueos de guardrails", fmt(m.blocks)],
-    ];
-    $("#sys-mini").innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("");
-  } catch (_) { $("#sys-mini").innerHTML = '<div class="empty">Métricas no disponibles.</div>'; }
-}
-
 function focusTrains(ids) {
   const pts = state.trains.filter((t) => ids.includes(t.id));
   if (!pts.length) return;
@@ -373,6 +440,7 @@ document.addEventListener("click", (e) => {
   if ((t = el("#detail-seg button"))) { state.detailTab = t.dataset.d; segOn(t); renderDetail(visible()); return; }
   if ((t = el("#alert-seg button"))) { state.alertTab = t.dataset.a; segOn(t); renderAlerts(); return; }
   if ((t = el(".nav button"))) { showView(t.dataset.view, t); return; }
+  if ((t = el("#an-range button"))) { state.anHours = +t.dataset.h; segOn(t); loadAnalytics(); return; }
   if ((t = el("#suggest button"))) { $("#chat-input").value = t.textContent; $("#chat-form").requestSubmit(); }
 });
 const flip = (set, v) => (set.has(v) ? set.delete(v) : set.add(v));
@@ -457,12 +525,32 @@ async function streamAgent(path, body, box) {
   }
 }
 
+// Convierte la respuesta del agente en HTML sencillo: listas, negritas y estados coloreados.
+// Primero se escapa todo el texto, así que el modelo nunca puede inyectar HTML.
+function rich(text) {
+  const inline = (s) => esc(s)
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/\((en hora|puntual)\)/gi, '<span class="st ok">($1)</span>')
+    .replace(/\(\+?(\d+) ?min(?:utos)?( de retraso)?\)/gi, (m, n) => `<span class="st ${level(+n)}">(+${n} min)</span>`)
+    .replace(/-&gt;/g, "→");
+  const out = [];
+  let list = null;
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.trim();
+    const item = line.match(/^(?:[-*•]|\d+[.)])\s+(.*)$/);
+    if (item) { if (!list) { list = []; out.push(list); } list.push(inline(item[1])); continue; }
+    list = null;
+    if (line) out.push(`<p>${inline(line)}</p>`);
+  }
+  return out.map((x) => (Array.isArray(x) ? `<ul>${x.map((li) => `<li>${li}</li>`).join("")}</ul>` : x)).join("");
+}
+
 function addMsg(cls, text, sources = [], tools = [], elapsed = null) {
   const wrap = document.createElement("div");
   wrap.className = "msg " + cls;
   const b = document.createElement("div");
   b.className = "bubble";
-  b.textContent = text; // nunca se interpreta como HTML
+  if (cls === "bot") { b.classList.add("rich"); b.innerHTML = rich(text); } else b.textContent = text;
   if (sources?.length) {
     const s = document.createElement("div");
     s.className = "sources";
@@ -478,7 +566,15 @@ function addMsg(cls, text, sources = [], tools = [], elapsed = null) {
   const ts = document.createElement("div");
   ts.className = "ts";
   ts.textContent = new Date().toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Madrid" });
-  wrap.append(b, ts);
+  if (cls.startsWith("bot")) {
+    const av = document.createElement("div");
+    av.className = "avatar";
+    av.innerHTML = '<svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/></svg>';
+    const col = document.createElement("div");
+    col.className = "col";
+    col.append(b, ts);
+    wrap.append(av, col);
+  } else wrap.append(b, ts);
   $("#chat-log").appendChild(wrap);
   $("#chat-log").scrollTop = $("#chat-log").scrollHeight;
   return wrap;
@@ -489,6 +585,8 @@ async function showView(view, btn) {
   document.querySelectorAll(".view").forEach((v) => v.classList.add("hidden"));
   $(`#view-${view === "monitor" ? "monitor" : view}`).classList.remove("hidden");
   document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b === btn));
+  state.view = view;
+  if (view === "analytics") loadAnalytics();
   if (view === "monitor") map.resize();
   if (view === "rag") loadDocs();
   if (view === "system") loadSystem();
@@ -534,3 +632,5 @@ async function loadAgents() {
       : '<div class="empty">Todavía no se ha usado ninguna herramienta.</div>';
   } catch (err) { toast(err.message); }
 }
+
+refreshLoop();

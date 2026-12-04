@@ -72,16 +72,22 @@ Sin conexión a las APIs se pueden cargar datos **sintéticos** de demostración
 
 El panel es una página estática (`src/ccf/web/`) que consulta la API cada 30 segundos:
 
-- **Monitorización:** indicadores, mapa con los trenes coloreados por retraso, filtros
-  por servicio, estado y tipo de tráfico, trenes en seguimiento, alertas con análisis
-  del agente, evolución del retraso medio, puntualidad por servicio y estado del sistema.
+- **Monitorización:** indicadores, mapa con la red ferroviaria principal y los trenes
+  coloreados por retraso, filtros por servicio, estado y tipo de tráfico, trenes en
+  seguimiento, incidencias y alertas con análisis del agente, evolución del retraso medio
+  y puntualidad por tipo de servicio. El chat muestra las listas de trenes con su estado
+  en color (verde en hora, ámbar con retraso, rojo retraso grave).
+- **Analítica:** puntualidad y trenes en circulación en las últimas 4, 12 o 24 horas,
+  retraso medio por tipo de servicio y por corredor, y distribución de retrasos.
 - **Agentes IA:** papel, herramientas y límites de cada agente, y uso de herramientas.
 - **Procedimientos (RAG):** documentos de la base de conocimiento y búsqueda directa
   que muestra los fragmentos que recuperaría el agente.
 - **Sistema:** métricas de la API y del modelo, y últimas ingestas.
 
 MapLibre GL JS (licencia BSD-3) se incluye en `src/ccf/web/vendor/` para no depender
-de una CDN. El contorno de provincias procede del proyecto
+de una CDN. La red ferroviaria del mapa es la capa *railroads* de
+[Natural Earth](https://www.naturalearthdata.com/) (dominio público) recortada a España: es
+una red aproximada a escala 1:10 millones, no la cartografía oficial de ADIF. El contorno de provincias procede del proyecto
 [click_that_hood](https://github.com/codeforgermany/click_that_hood), simplificado.
 
 ## Rendimiento con modelos locales (CPU)
@@ -135,6 +141,7 @@ Toda la configuración se lee de variables de entorno con prefijo `CCF_`
   [RadarDeTrenes](https://radardetrenes.com) (proyecto independiente, no oficial).
 - Incidencias y avisos de Cercanías: [Renfe Data](https://data.renfe.com/dataset/incidencias-avisos),
   licencia CC BY 4.0.
-- Cartografía © colaboradores de OpenStreetMap, © CARTO.
+- Mapa base: países de [Natural Earth](https://www.naturalearthdata.com/) (dominio público) y
+  provincias de España (click_that_hood), servidos por la propia API: no depende de servicios externos.
 - Los documentos de `docs/protocolos/01-03` son ejemplos redactados para este
   proyecto, no normativa oficial.
