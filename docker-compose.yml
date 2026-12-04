@@ -1,0 +1,65 @@
+# Arranca todo con:  docker compose up --build
+# Requisito: Ollama corriendo en tu ordenador (fuera de Docker) con los modelos descargados.
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    CCF_DB_PATH: /app/data/red.db
+    CCF_INDEX_PATH: /app/data/rag_index.npz
+    CCF_LLM_BASE_URL: ${CCF_LLM_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
+    CCF_API_URL: http://api:8000
+  volumes:
+    - datos:/app/data
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  restart: unless-stopped
+
+services:
+  ingest:
+    <<: *app
+    command: python -m ccf.data.ingest --loop
+
+  api:
+    <<: *app
+    # Primero (re)construye el índice RAG; si Ollama no responde, la API usa búsqueda por palabras clave
+    command:
+      - sh
+      - -c
+      - python -m ccf.rag.index || echo "Sin indice RAG"; exec uvicorn ccf.api.main:app --host 0.0.0.0 --port 8000
+    ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      retries: 5
+
+  ui:
+    <<: *app
+    command: streamlit run src/ccf/ui/app.py --server.port 8501 --server.address 0.0.0.0
+    environment:
+      CCF_API_URL: http://api:8000
+      CCF_GRAFANA_URL: http://localhost:3000
+    ports: ["8501:8501"]
+    depends_on:
+      api: {condition: service_healthy}
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+    depends_on: [api]
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-cambia-esta-clave}
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+
+volumes:
+  datos:
