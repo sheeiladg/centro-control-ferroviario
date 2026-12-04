@@ -109,7 +109,10 @@ def main() -> None:
     from ccf.config import get_settings
     from ccf.llm import OpenAICompatibleLLM
     s = get_settings()
-    kb = KnowledgeBase.build(s.docs_dir, OpenAICompatibleLLM())
+    try:
+        kb = KnowledgeBase.build(s.docs_dir, OpenAICompatibleLLM())
+    except Exception as exc:  # típicamente: Ollama no está arrancado o no se alcanza
+        raise SystemExit(f"No se pudo crear el índice RAG: no hay conexión con el modelo en {s.llm_base_url} ({exc.__class__.__name__}).") from None
     kb.save(s.index_path)
     print(f"Índice creado: {len(kb.chunks)} trozos de {len({c.source for c in kb.chunks})} documentos → {s.index_path}")
 
