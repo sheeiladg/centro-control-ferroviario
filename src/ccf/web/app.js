@@ -36,8 +36,9 @@ const level = (d) => (d < 5 ? "ok" : d < state.threshold ? "leve" : "grave");
 const LEVEL_LABEL = { ok: "En hora", leve: "Con retraso", grave: "Retraso grave" };
 
 async function api(path, options = {}) {
-  // Las consultas de datos tienen 20 s de margen; el chat y los análisis, 3 minutos (el modelo va en CPU).
-  const timeout = options.method === "POST" ? 180000 : 20000;
+  // Las consultas de datos tienen 20 s de margen; el chat y los análisis, 5,5 minutos (el modelo va en CPU
+  // y la API corta a los 300 s, así que el panel siempre recibe su mensaje de error).
+  const timeout = options.method === "POST" ? 330000 : 20000;
   const res = await fetch(path, { headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(timeout), ...options });
   if (!res.ok) {
     let detail = res.statusText;
@@ -153,7 +154,10 @@ function setNet(ok) {
   const serious = state.anomalies.some((a) => a.severity === "alta");
   pill.className = "pill " + (!ok ? "off" : serious ? "warn" : "");
   $("#net-text").textContent = !ok ? "Sin conexión" : serious ? "Red con incidencias" : "Red operativa";
-  $("#agent-dot").className = "online" + (ok ? "" : " off");
+  const ready = ok && state.status?.modelo_listo !== false;
+  const dot = $("#agent-dot");
+  dot.className = "online" + (!ok ? " off" : ready ? "" : " loading");
+  dot.title = !ok ? "Sin conexión con la API" : ready ? "Modelo cargado y listo" : "Cargando el modelo en Ollama…";
 }
 
 const visible = () => {
@@ -419,7 +423,7 @@ async function streamAgent(path, body, box) {
   addStep("Preparando datos y procedimientos");
   try {
     const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-      signal: AbortSignal.timeout(300000) });
+      signal: AbortSignal.timeout(330000) });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
     const reader = res.body.getReader();
     const dec = new TextDecoder();

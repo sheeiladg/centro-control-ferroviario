@@ -7,7 +7,9 @@ Arranque:  uvicorn ccf.api.main:app --reload
 """
 import json
 import logging
+import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import mean
@@ -35,7 +37,44 @@ from ccf.llm import OpenAICompatibleLLM
 from ccf.rag.index import KnowledgeBase
 
 log = logging.getLogger("ccf.api")
-app = FastAPI(title="Centro de control ferroviario", version="0.1.0")
+LLM_STATE = {"listo": False, "ultimo_error": None}
+
+
+def llm_error_text(exc: Exception) -> str:
+    """Mensaje comprensible para el panel según el tipo de fallo del modelo."""
+    name = exc.__class__.__name__
+    if name == "APITimeoutError":
+        return (f"El modelo ha tardado más de {get_settings().llm_timeout_s:.0f} s en contestar. "
+                "Si acabas de arrancar, Ollama aún está cargando el modelo: espera un minuto y repite la pregunta.")
+    if name == "APIConnectionError":
+        return "No se puede conectar con Ollama. Comprueba que está abierto (icono de la llama junto al reloj)."
+    return f"El modelo de IA no está disponible: {name}"
+
+
+def _keep_model_warm() -> None:
+    """Hilo en segundo plano: carga el modelo al arrancar y lo mantiene en memoria."""
+    llm, every = OpenAICompatibleLLM(), get_settings().llm_keepalive_s
+    while True:
+        start = time.perf_counter()
+        try:
+            llm.warmup()
+            if not LLM_STATE["listo"]:
+                log.info("Modelo %s listo (%.0f s)", llm.model, time.perf_counter() - start)
+            LLM_STATE.update(listo=True, ultimo_error=None)
+        except Exception as exc:
+            LLM_STATE.update(listo=False, ultimo_error=exc.__class__.__name__)
+            log.warning("El modelo no responde todavía: %s", exc.__class__.__name__)
+        time.sleep(every if LLM_STATE["listo"] else 30)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if get_settings().llm_keepalive_s > 0:
+        threading.Thread(target=_keep_model_warm, name="llm-keepalive", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Centro de control ferroviario", version="0.1.0", lifespan=lifespan)
 
 
 # ---- dependencias (se crean una vez y se pueden sustituir en las pruebas) ----
@@ -126,6 +165,7 @@ def status(svc: Services = Depends(get_services)):
         "umbral_min": svc.threshold,
         "avisos_activos": len(alerts),
         "anomalias": len(anomalies),
+        "modelo_listo": LLM_STATE["listo"],
     }
 
 
@@ -193,7 +233,7 @@ def chat(req: ChatRequest, svc: Services = Depends(get_services)):
                                                     context=network_context(tools, req.question))
     except Exception as exc:
         log.exception("Error en el chat")
-        raise HTTPException(503, f"El modelo de IA no está disponible: {exc}") from exc
+        raise HTTPException(503, llm_error_text(exc)) from exc
     return res.__dict__
 
 
@@ -207,7 +247,7 @@ def explain(req: ExplainRequest, svc: Services = Depends(get_services)):
         res = explain_anomaly(alert_analyst(svc.llm, svc.tools()), found[req.index])
     except Exception as exc:
         log.exception("Error explicando anomalía")
-        raise HTTPException(503, f"El modelo de IA no está disponible: {exc}") from exc
+        raise HTTPException(503, llm_error_text(exc)) from exc
     return res.__dict__
 
 
@@ -221,7 +261,7 @@ def _stream(agent: Agent, question: str, history: list[dict], context: str):
                 yield json.dumps(ev, ensure_ascii=False) + "\n"
         except Exception as exc:  # el error se comunica al panel; la API sigue en pie
             log.exception("Error en el agente")
-            yield json.dumps({"type": "error", "text": f"El modelo de IA no está disponible: {exc.__class__.__name__}"}) + "\n"
+            yield json.dumps({"type": "error", "text": llm_error_text(exc)}, ensure_ascii=False) + "\n"
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 
 

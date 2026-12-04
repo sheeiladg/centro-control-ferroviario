@@ -134,3 +134,9 @@ def test_nombres_de_estacion_desde_el_catalogo():
          "nextStationCode": "65000", "delayMinutes": 3, "accessible": True}]}
     t = clean_fleet(raw, names).trains[0]
     assert t.destination == "València Joaquín Sorolla" and t.origin is None
+
+
+def test_real_llm_client_can_warm_up_model():
+    from ccf.llm import OpenAICompatibleLLM
+
+    assert callable(getattr(OpenAICompatibleLLM, "warmup", None))

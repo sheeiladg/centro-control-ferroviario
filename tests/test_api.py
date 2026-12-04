@@ -75,3 +75,21 @@ def test_chat_en_streaming_emite_pasos_y_respuesta():
     kinds = [e["type"] for e in events]
     assert "step" in kinds and kinds[-1] == "done"
     assert events[-1]["answer"].startswith("Respuesta de prueba.")
+
+
+def test_llm_error_messages_are_understandable():
+    from ccf.api.main import llm_error_text
+
+    class APITimeoutError(Exception):
+        pass
+
+    class APIConnectionError(Exception):
+        pass
+
+    assert "cargando el modelo" in llm_error_text(APITimeoutError())
+    assert "Ollama" in llm_error_text(APIConnectionError())
+    assert "ValueError" in llm_error_text(ValueError())
+
+
+def test_status_reports_model_state():
+    assert "modelo_listo" in client.get("/status").json()

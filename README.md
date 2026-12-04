@@ -95,7 +95,13 @@ llamada cuesta varios segundos. Medidas aplicadas:
 - **Menos llamadas por pregunta:** el asistente recibe ya un resumen del estado de
   la red, de modo que las preguntas generales se responden en una sola llamada.
 - **Resultados de herramientas recortados:** menos texto que el modelo tiene que leer.
-- **Modelo cargado en memoria:** variable de Windows `OLLAMA_KEEP_ALIVE=1h`.
+- **Modelo precargado y siempre en memoria:** al arrancar, la API hace una llamada mínima
+  al modelo para que Ollama lo cargue, y repite ese "ping" cada 4 minutos
+  (`CCF_LLM_KEEPALIVE_S=240`) porque Ollama lo descarga tras 5 minutos sin uso. El punto
+  junto a "Agente de Operaciones" parpadea en ámbar mientras el modelo se carga y se pone verde
+  cuando está listo.
+- **Margen para la primera respuesta:** `CCF_LLM_TIMEOUT_S=300`. Si se supera, el panel
+  explica la causa en lugar de mostrar el nombre técnico del error.
 - **Modelo más pequeño (opcional):** `CCF_LLM_MODEL=qwen3:4b`, unas dos veces más rápido.
 
 La latencia de cada llamada al modelo se ve en la pestaña *Monitorización* y en Grafana.

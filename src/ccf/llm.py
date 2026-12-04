@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any, Protocol
 
+import httpx
 from openai import OpenAI
 
 from ccf import metrics
@@ -30,7 +31,9 @@ class OpenAICompatibleLLM:
         self.reasoning_effort, self.max_tokens = s.llm_reasoning_effort, s.llm_max_tokens
         # max_retries=0: si el modelo no responde, se informa del error en vez de repetir la
         # llamada (con un modelo en CPU, 2 reintentos podían dejar una pregunta esperando 6 minutos).
-        self.client = OpenAI(base_url=s.llm_base_url, api_key=s.llm_api_key, timeout=s.llm_timeout_s, max_retries=0)
+        self.client = OpenAI(base_url=s.llm_base_url, api_key=s.llm_api_key,
+                             timeout=httpx.Timeout(s.llm_timeout_s, connect=10.0), max_retries=0)
+        self.timeout_s = s.llm_timeout_s
 
     def _kwargs(self, messages: list[dict], tools: list[dict] | None) -> dict:
         kwargs = {"model": self.model, "messages": messages, "temperature": 0.1, "max_tokens": self.max_tokens}
@@ -39,6 +42,11 @@ class OpenAICompatibleLLM:
         if tools:
             kwargs["tools"] = tools
         return kwargs
+
+    def warmup(self) -> None:
+        """Llamada mínima (1 token) para que Ollama cargue el modelo en memoria y lo mantenga."""
+        self.client.chat.completions.create(model=self.model, max_tokens=1,
+                                            messages=[{"role": "user", "content": "ok"}])
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None):
         start = time.perf_counter()
