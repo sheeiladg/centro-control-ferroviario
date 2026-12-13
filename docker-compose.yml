@@ -6,7 +6,10 @@ x-app: &app
   environment:
     CCF_DB_PATH: /app/data/red.db
     CCF_INDEX_PATH: /app/data/rag_index.npz
+    # Chat: Ollama del ordenador por defecto, o un proveedor en la nube (CCF_LLM_BASE_URL_DOCKER en .env)
     CCF_LLM_BASE_URL: ${CCF_LLM_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
+    # Vectores del RAG: siempre Ollama del ordenador (nomic-embed-text es pequeño y rápido)
+    CCF_EMBED_BASE_URL: ${CCF_EMBED_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
   volumes:
     - datos:/app/data
   extra_hosts:

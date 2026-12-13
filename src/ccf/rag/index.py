@@ -14,12 +14,15 @@ Si no hay modelo de embeddings disponible (por ejemplo, en las pruebas),
 se usa una búsqueda por palabras clave como alternativa.
 """
 import json
+import logging
 import re
 import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
+
+log = logging.getLogger("ccf.rag")
 
 CHUNK_CHARS = 800
 OVERLAP = 150
@@ -94,10 +97,14 @@ class KnowledgeBase:
     def search(self, query: str, k: int = 4, min_score: float = 0.0) -> list[tuple[Chunk, float]]:
         if not self.chunks:
             return []
+        scores = None
         if self.vectors is not None and self.embedder is not None:
-            q = self._normalize(np.array(self.embedder.embed([query]), dtype=np.float32))[0]
-            scores = self.vectors @ q
-        else:  # alternativa léxica: proporción de palabras de la pregunta presentes en el trozo
+            try:
+                q = self._normalize(np.array(self.embedder.embed([query]), dtype=np.float32))[0]
+                scores = self.vectors @ q
+            except Exception:  # el servidor de vectores no responde: seguimos con la búsqueda por palabras
+                log.warning("No se pudo calcular el vector de la consulta; uso búsqueda por palabras clave")
+        if scores is None:  # alternativa léxica: proporción de palabras de la pregunta presentes en el trozo
             qt = _tokens(query)
             scores = np.array([len(qt & _tokens(c.section + " " + c.text)) / max(len(qt), 1) for c in self.chunks])
         order = np.argsort(-scores)[:k]
@@ -112,7 +119,8 @@ def main() -> None:
     try:
         kb = KnowledgeBase.build(s.docs_dir, OpenAICompatibleLLM())
     except Exception as exc:  # típicamente: Ollama no está arrancado o no se alcanza
-        raise SystemExit(f"No se pudo crear el índice RAG: no hay conexión con el modelo en {s.llm_base_url} ({exc.__class__.__name__}).") from None
+        raise SystemExit(f"No se pudo crear el índice RAG: no hay conexión con el modelo de vectores en "
+                         f"{s.embed_base_url or s.llm_base_url} ({exc.__class__.__name__}).") from None
     kb.save(s.index_path)
     print(f"Índice creado: {len(kb.chunks)} trozos de {len({c.source for c in kb.chunks})} documentos → {s.index_path}")
 

@@ -17,8 +17,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from ccf import metrics
+from ccf.agents.fastpath import LLM_WORDS, quick_answer
 from ccf.agents.guardrails import check_input, clean_output
-from ccf.agents.tools import NetworkTools
+from ccf.agents.tools import NetworkTools, _words
 from ccf.analysis.anomalies import Anomaly
 from ccf.config import get_settings
 from ccf.llm import LLM
@@ -32,7 +33,8 @@ Reglas obligatorias:
 - Si un dato no está disponible, dilo.
 - Cuando recomiendes una actuación, consulta antes buscar_protocolo y cita la fuente así: (Fuente: documento › apartado).
 - Tus recomendaciones son orientativas: la decisión final es siempre de la persona operadora.
-- Responde en español, de forma breve y clara.
+- Responde en español, de forma breve y clara, en frases y, si hace falta, listas con guiones. No uses tablas.
+- No repitas una herramienta con los mismos datos: si ya tienes el resultado, responde con él.
 """
 
 ASSISTANT_PROMPT = "Eres el asistente del centro de control ferroviario. Ayudas a la persona operadora a entender el estado de la red." + BASE_RULES
@@ -84,6 +86,7 @@ class AgentResult:
     tools_used: list[str] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)
     blocked: bool = False
+    direct: bool = False  # True = respondida con las herramientas, sin el modelo de IA
 
 
 class Agent:
@@ -113,9 +116,12 @@ class Agent:
             yield {"type": "done", "result": AgentResult(verdict.reply, blocked=True)}
             return
 
-        system = self.system_prompt + (f"\n\n{context}" if context else "")
-        messages = [{"role": "system", "content": system}, *(history or [])[-4:],
-                    {"role": "user", "content": question}]
+        # Las instrucciones (y la lista de herramientas) son SIEMPRE iguales: Ollama reutiliza
+        # lo que ya ha leído de ellas y solo procesa lo nuevo. Los datos que cambian (contexto)
+        # van junto a la pregunta, al final.
+        user = f"{context}\n\nPregunta: {question}" if context else question
+        messages = [{"role": "system", "content": self.system_prompt}, *(history or [])[-4:],
+                    {"role": "user", "content": user}]
         schemas = [schema for schema, _ in self.registry.values()]
         used: list[str] = []
 
@@ -145,14 +151,33 @@ class Agent:
                 used.append(call.function.name)
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False, default=str)})
 
-        yield {"type": "done", "result": AgentResult(
-            "He alcanzado el límite de pasos sin una respuesta clara. Reformula la pregunta, por favor.",
-            used, list(self.tools.cited))}
+        # Límite de pasos alcanzado: en vez de rendirnos, pedimos una respuesta final con lo
+        # ya consultado y SIN permitir más herramientas (guardrail contra bucles).
+        yield {"type": "step", "text": "Redactando la respuesta"}
+        messages.append({"role": "user", "content": "Responde ya con la información que has consultado, sin usar más herramientas."})
+        msg, filt = None, _ThinkFilter()
+        try:
+            for kind, value in self._chat(messages, schemas, force_answer=True):
+                if kind == "token":
+                    if text := filt.feed(value):
+                        yield {"type": "token", "text": text}
+                else:
+                    msg = value
+        except Exception:
+            log.exception("Fallo en la respuesta final forzada")
+        if msg is not None and (msg.content or "").strip() and not getattr(msg, "tool_calls", None):
+            answer = clean_output(msg.content, self.tools.cited)
+        else:
+            answer = "He alcanzado el límite de pasos sin una respuesta clara. Reformula la pregunta, por favor."
+        yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited))}
 
-    def _chat(self, messages: list[dict], schemas: list[dict]) -> Iterator[tuple[str, object]]:
+    def _chat(self, messages: list[dict], schemas: list[dict], force_answer: bool = False) -> Iterator[tuple[str, object]]:
         """Usa streaming si el modelo lo ofrece; si no (p. ej. el modelo simulado de las pruebas), una llamada normal."""
         if hasattr(self.llm, "chat_stream"):
-            yield from self.llm.chat_stream(messages, tools=schemas)
+            if force_answer:
+                yield from self.llm.chat_stream(messages, tools=schemas, tool_choice="none")
+            else:
+                yield from self.llm.chat_stream(messages, tools=schemas)
         else:
             yield "message", self.llm.chat(messages, tools=schemas)
 
@@ -174,6 +199,19 @@ class Agent:
         except Exception as exc:
             log.exception("Fallo en herramienta %s", name)
             return {"error": f"Fallo interno: {exc}"}
+
+
+def fast_result(tools: NetworkTools, question: str) -> AgentResult | None:
+    """Respuesta directa con las herramientas (sin modelo) si la pregunta es una consulta de datos habitual."""
+    if not get_settings().fast_answers or not check_input(question).allowed:
+        return None  # las preguntas bloqueadas las gestiona el agente con su mensaje habitual
+    found = quick_answer(tools, question)
+    if found is None:
+        return None
+    answer, used = found
+    for name in used:
+        metrics.AGENT_TOOL_CALLS.labels(name).inc()
+    return AgentResult(answer, used, [], direct=True)
 
 
 def network_assistant(llm: LLM, tools: NetworkTools) -> Agent:
@@ -209,11 +247,14 @@ def network_context(tools: NetworkTools, question: str = "") -> str:
         anomalias = tools.listar_anomalias()
         lineas = [f"Datos de {resumen['datos_de']}: {resumen['trenes_en_circulacion']} trenes, "
                   f"{resumen['trenes_con_retraso_relevante']} con retraso relevante, retraso medio {resumen['retraso_medio_min']} min."]
-        lineas += [f"- {a['gravedad']}: {a['titulo']}. {a['detalle']}" for a in anomalias["anomalias"][:5]]
+        lineas += [f"- {a['gravedad']}: {a['titulo']}. {a['detalle']}" for a in anomalias["anomalias"][:3]]
         partes.append("Estado actual de la red (ya consultado):\n" + "\n".join(lineas))
-    if question:
+    # Los fragmentos de protocolo solo se añaden cuando la pregunta pide criterio o procedimientos
+    # (o es una anomalía a analizar): menos texto que leer = respuesta antes.
+    words = set(_words(question))
+    if question and (words & LLM_WORDS or words & {"anomalia", "retraso", "incidencia", "averia"}):
         res = tools.buscar_protocolo(question)["resultados"]
         if isinstance(res, list) and res:
-            frag = "\n\n".join(f"[{r['fuente']}]\n{r['texto'][:600]}" for r in res)
+            frag = "\n\n".join(f"[{r['fuente']}]\n{r['texto'][:450]}" for r in res)
             partes.append("Fragmentos de procedimientos relacionados (cítalos si los usas):\n" + frag)
     return "\n\n".join(partes)

@@ -21,14 +21,21 @@ class Settings(BaseSettings):
     llm_base_url: str = "http://localhost:11434/v1"
     grafana_url: str = "http://localhost:3000"
     llm_api_key: str = "ollama"  # Ollama ignora la clave, pero el cliente necesita una
-    llm_model: str = "qwen3:8b"
+    llm_model: str = "qwen3:4b"
     embed_model: str = "nomic-embed-text"
+    # Los vectores del RAG pueden venir de otro servidor que el chat (p. ej. chat en Groq y
+    # vectores en Ollama local). Vacío = el mismo servidor que el chat.
+    embed_base_url: str = ""
+    embed_api_key: str = "ollama"
     # En CPU, la primera pregunta puede tardar: Ollama carga el modelo (~5 GB) y lee todo el
     # contexto antes de escribir la primera palabra. 300 s deja margen para eso.
     llm_timeout_s: float = 300.0
     # Al arrancar la API se "despierta" el modelo y luego se le hace un ping cada N segundos
     # para que Ollama no lo descargue de memoria (lo hace tras 5 min sin uso). 0 = desactivado.
     llm_keepalive_s: int = 240
+    # Preguntas de datos habituales (incidencias, trenes de una ciudad, retrasos, estado de la red)
+    # se responden directamente con las herramientas, sin esperar al modelo. false = todo pasa por la IA.
+    fast_answers: bool = True
     agent_max_steps: int = 4
     # qwen3 "piensa" en voz alta antes de responder. En CPU eso multiplica el tiempo de respuesta.
     # "none" lo desactiva en Ollama; déjalo vacío si tu proveedor no admite reasoning_effort.

@@ -410,7 +410,10 @@ $("#chat-form").addEventListener("submit", async (e) => {
   const res = await streamAgent("/chat/stream", { question: q, history: state.chat.slice(-6) }, live.querySelector(".bubble"));
   live.remove();
   if (res) {
-    addMsg("bot", res.answer.replace(/\n*Fuentes: .*$/s, ""), res.sources, res.tools_used, res.elapsed);
+    const tools = res.direct ? ["respuesta directa con datos, sin modelo", ...res.tools_used] : res.tools_used;
+    // El chat muestra texto plano: quitamos las marcas de negrita de Markdown que a veces añade el modelo
+    const plain = res.answer.replace(/\n*Fuentes: .*$/s, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#+\s*/gm, "");
+    addMsg("bot", plain, res.sources, tools, res.elapsed);
     state.chat.push({ role: "user", content: q }, { role: "assistant", content: res.answer });
   }
 });

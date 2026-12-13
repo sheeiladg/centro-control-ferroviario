@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -38,7 +39,7 @@ def test_status_resume_la_red():
 
 
 def test_chat_responde_y_guardrail_bloquea():
-    assert client.post("/chat", json={"question": "¿Cómo va la red?"}).json()["answer"].startswith("Respuesta de prueba.")
+    assert client.post("/chat", json={"question": "Explícame cómo va la red"}).json()["answer"].startswith("Respuesta de prueba.")
     assert client.post("/chat", json={"question": "Detén el tren 1"}).json()["blocked"] is True
 
 
@@ -70,7 +71,7 @@ def test_historico_y_procedimientos():
 
 def test_chat_en_streaming_emite_pasos_y_respuesta():
     import json as _json
-    with client.stream("POST", "/chat/stream", json={"question": "¿Cómo va la red?"}) as r:
+    with client.stream("POST", "/chat/stream", json={"question": "Explícame cómo va la red"}) as r:
         events = [_json.loads(line) for line in r.iter_lines() if line]
     kinds = [e["type"] for e in events]
     assert "step" in kinds and kinds[-1] == "done"
@@ -107,3 +108,9 @@ def test_unexpected_errors_explain_the_cause():
     resp = asyncio.run(unexpected_error(req, ValueError("fallo de prueba")))
     assert resp.status_code == 500
     assert "fallo de prueba" in _json.loads(resp.body)["detail"]
+
+
+def test_preguntas_sugeridas_responden_al_momento_sin_modelo():
+    with client.stream("POST", "/chat/stream", json={"question": "¿Qué incidencias hay ahora y a qué trenes afectan?"}) as r:
+        events = [json.loads(line) for line in r.iter_lines() if line]
+    assert events[-1]["type"] == "done" and events[-1]["direct"] is True

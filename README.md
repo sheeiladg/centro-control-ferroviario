@@ -31,7 +31,7 @@ fuentes (APIs) ──► ingesta + limpieza ──► SQLite ──► API (Fast
 
 - [Ollama](https://ollama.com/download) con los modelos:
   ```bash
-  ollama pull qwen3:8b
+  ollama pull qwen3:4b      # o qwen3:8b, más lento
   ollama pull nomic-embed-text
   ```
   (Se puede usar cualquier API compatible con OpenAI cambiando `CCF_LLM_*` en `.env`.)
@@ -84,6 +84,15 @@ MapLibre GL JS (licencia BSD-3) se incluye en `src/ccf/web/vendor/` para no depe
 de una CDN. El contorno de provincias procede del proyecto
 [click_that_hood](https://github.com/codeforgermany/click_that_hood), simplificado.
 
+## Modelo en la nube (opción rápida)
+
+Si el modelo local es demasiado lento, el chat puede usar un proveedor compatible con OpenAI
+en la nube, por ejemplo la capa gratuita de [Groq](https://console.groq.com) con el modelo
+`openai/gpt-oss-20b`, que suele responder en pocos segundos. Basta con cambiar `CCF_LLM_*` en `.env`
+(ver `.env.example`). Los vectores del RAG siguen calculándose con Ollama en local
+(`CCF_EMBED_BASE_URL`), y con un modelo en la nube la API no lo precarga para no gastar cuota.
+Ten en cuenta que las preguntas del chat se envían a ese proveedor.
+
 ## Rendimiento con modelos locales (CPU)
 
 En un portátil sin GPU compatible el modelo corre en el procesador, así que cada
@@ -102,7 +111,16 @@ llamada cuesta varios segundos. Medidas aplicadas:
   cuando está listo.
 - **Margen para la primera respuesta:** `CCF_LLM_TIMEOUT_S=300`. Si se supera, el panel
   explica la causa en lugar de mostrar el nombre técnico del error.
-- **Modelo más pequeño (opcional):** `CCF_LLM_MODEL=qwen3:4b`, unas dos veces más rápido.
+- **Respuestas directas:** las preguntas de datos habituales (incidencias, trenes de una
+  ciudad o con un número, trenes con más retraso, estado de la red) se responden al momento
+  con las mismas herramientas de solo lectura, sin llamar al modelo (`CCF_FAST_ANSWERS=true`).
+  Las preguntas sobre protocolos o que piden criterio siguen pasando por el agente.
+- **Instrucciones fijas al principio:** el texto que cambia (estado de la red, fragmentos de
+  protocolo) va junto a la pregunta, y el arranque precarga las instrucciones y herramientas.
+  Así Ollama reutiliza lo ya procesado y solo lee lo nuevo.
+- **Menos contexto:** 3 anomalías y fragmentos de protocolo solo si la pregunta los necesita.
+- **Modelo más pequeño:** `CCF_LLM_MODEL=qwen3:4b` (por defecto en `.env.example`), unas dos
+  veces más rápido que `qwen3:8b`.
 
 La latencia de cada llamada al modelo se ve en la pestaña *Monitorización* y en Grafana.
 

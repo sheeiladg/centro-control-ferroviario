@@ -22,10 +22,12 @@ from pydantic import BaseModel, Field
 
 from ccf import metrics
 from ccf.agents.agent import (
+    ASSISTANT_PROMPT,
     Agent,
     alert_analyst,
     anomaly_question,
     explain_anomaly,
+    fast_result,
     network_assistant,
     network_context,
 )
@@ -47,17 +49,44 @@ def llm_error_text(exc: Exception) -> str:
         return (f"El modelo ha tardado más de {get_settings().llm_timeout_s:.0f} s en contestar. "
                 "Si acabas de arrancar, Ollama aún está cargando el modelo: espera un minuto y repite la pregunta.")
     if name == "APIConnectionError":
-        return "No se puede conectar con Ollama. Comprueba que está abierto (icono de la llama junto al reloj)."
+        return "No se puede conectar con el modelo. Si usas Ollama, comprueba que está abierto (icono de la llama junto al reloj)."
+    if name == "RateLimitError":
+        return "Has llegado al límite gratuito del proveedor de IA. Espera un minuto y vuelve a preguntar."
+    if name in ("AuthenticationError", "PermissionDeniedError"):
+        return "El proveedor de IA ha rechazado la clave. Revisa CCF_LLM_API_KEY en el archivo .env."
+    if name == "NotFoundError":
+        return "El proveedor no reconoce el modelo. Revisa CCF_LLM_MODEL en el archivo .env."
     return f"El modelo de IA no está disponible: {name}"
 
 
 def _keep_model_warm() -> None:
-    """Hilo en segundo plano: carga el modelo al arrancar y lo mantiene en memoria."""
+    """Hilo en segundo plano: carga los modelos al arrancar y los mantiene en memoria.
+
+    El "calentamiento" usa las mismas instrucciones y herramientas que el asistente: así
+    Ollama ya las tiene leídas y, en cada pregunta, solo procesa el texto nuevo.
+    """
     llm, every = OpenAICompatibleLLM(), get_settings().llm_keepalive_s
     while True:
         start = time.perf_counter()
+        if not llm.local:  # modelo en la nube: siempre listo; solo mantenemos el de vectores si es local
+            LLM_STATE.update(listo=True, ultimo_error=None)
+            try:
+                llm.embed(["calentamiento"])
+            except Exception:
+                pass
+            time.sleep(every)
+            continue
         try:
-            llm.warmup()
+            try:
+                svc = get_services()
+                schemas = [s for s, _ in network_assistant(svc.llm, svc.tools()).registry.values()]
+                llm.warmup([{"role": "system", "content": ASSISTANT_PROMPT}, {"role": "user", "content": "ok"}], schemas)
+            except Exception:
+                llm.warmup()
+            try:
+                llm.embed(["calentamiento"])  # también el modelo de vectores del RAG
+            except Exception:
+                pass
             if not LLM_STATE["listo"]:
                 log.info("Modelo %s listo (%.0f s)", llm.model, time.perf_counter() - start)
             LLM_STATE.update(listo=True, ultimo_error=None)
@@ -235,6 +264,8 @@ def ui_config():
 
 @app.post("/chat")
 def chat(req: ChatRequest, svc: Services = Depends(get_services)):
+    if fast := fast_result(svc.tools(), req.question):
+        return fast.__dict__
     try:
         tools = svc.tools()
         res = network_assistant(svc.llm, tools).run(req.question, [t.model_dump() for t in req.history],
@@ -276,6 +307,9 @@ def _stream(agent: Agent, question: str, history: list[dict], context: str):
 @app.post("/chat/stream")
 def chat_stream(req: ChatRequest, svc: Services = Depends(get_services)):
     tools = svc.tools()
+    if fast := fast_result(tools, req.question):  # consulta de datos habitual: sin esperar al modelo
+        events = [{"type": "step", "text": "Consultando los datos"}, {"type": "done", **fast.__dict__}]
+        return StreamingResponse((json.dumps(e, ensure_ascii=False) + "\n" for e in events), media_type="application/x-ndjson")
     agent = network_assistant(svc.llm, tools)
     try:
         context = network_context(tools, req.question)
