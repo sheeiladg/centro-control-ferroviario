@@ -140,10 +140,10 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 /* agente */
 .agent-head { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
-.spark { width: 38px; height: 38px; display: grid; place-items: center; color: var(--violet-2); }
-.spark svg { width: 28px; height: 28px; }
+.spark-ic { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; color: var(--violet-2); background: rgba(139,108,246,.14); }
+.spark-ic svg { width: 26px; height: 26px; }
 .agent-title { font-weight: 700; font-size: 16px; }
-.online { margin-left: auto; width: 9px; height: 9px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.online { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 .online.off { background: var(--grave); box-shadow: none; }
 .online.loading { background: var(--leve); box-shadow: 0 0 8px var(--leve); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
@@ -251,3 +251,85 @@ svg.chart { width: 100%; height: 100%; }
 .al .t { white-space: normal; }
 .al .d { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
+
+/* ================================================================ tres pantallas */
+.view { flex: 1; min-height: 0; }
+/* Pantalla 1: mapa grande con filtros a la izquierda */
+.mapview { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 12px; padding: 12px 14px; height: calc(100vh - 96px); min-height: 640px; }
+.mapview .left { overflow-y: auto; }
+.mapcol { display: flex; flex-direction: column; gap: 12px; min-height: 0; min-width: 0; }
+.kpis3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.kpis4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.kpi-txt { min-width: 0; }
+svg.spark { margin-left: auto; width: 120px; height: 38px; stroke: none; }
+.mapview .mapcard { flex: 1; min-height: 360px; }
+.lg i.rail { width: 18px; height: 3px; border-radius: 2px; background: #6d5bd0; }
+.f-foot { padding: 10px 16px 8px; border-top: 1px solid var(--line); }
+.btn-ghost { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 8px; border-radius: 10px; border: 1px solid var(--line); color: #c9c1ff; }
+.btn-ghost:hover { border-color: var(--violet); }
+#f-corridor { max-height: 240px; overflow-y: auto; }
+.statusbar { display: flex; align-items: center; gap: 8px; padding: 10px 16px; flex-wrap: wrap; }
+.sb-i { flex: 1; min-width: 140px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border-left: 1px solid var(--line); }
+.sb-i:first-child { border-left: 0; }
+.sb-i i { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.sb-k { color: var(--muted); font-size: 11.5px; }
+.sb-v { font-weight: 700; font-size: 16px; font-variant-numeric: tabular-nums; }
+.sb-v span { color: var(--muted); font-weight: 500; font-size: 12px; }
+.sb-time { text-align: right; justify-content: flex-end; }
+
+/* Pantalla 2: agente IA */
+.agentview { display: grid; grid-template-columns: 270px minmax(0, 1fr) 340px; gap: 12px; padding: 12px 14px; height: calc(100vh - 96px); min-height: 640px; }
+.side { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding-bottom: 10px; }
+.pad-x { padding-left: 14px; padding-right: 14px; }
+.btn-primary.wide { width: 100%; padding: 10px; }
+.q-list { display: flex; flex-direction: column; gap: 6px; padding: 6px 14px 4px; }
+.q-list button { text-align: left; font-size: 12.5px; color: #d6d1ff; border: 1px solid #2c2f55; background: rgba(139,108,246,.07); border-radius: 9px; padding: 8px 10px; }
+.q-list button:hover { border-color: var(--violet); }
+#q-history button { color: #c3c9da; background: transparent; border-color: var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-list .empty { padding: 4px 0; font-size: 12px; }
+.chatcard { display: flex; flex-direction: column; min-height: 0; }
+.chatcard .chat-log { padding: 18px 22px; }
+.chatcard .msg { max-width: 80%; }
+.chatcard .bubble { font-size: 13.5px; }
+.online-pill { margin-left: auto; display: flex; align-items: center; gap: 7px; font-size: 12px; color: #7ee2a8; border: 1px solid rgba(47,202,114,.35); background: rgba(47,202,114,.1); padding: 5px 11px; border-radius: 999px; }
+.side-r { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; }
+.side-r .sys-list { padding: 0 14px 10px; }
+.side-r .sys-list .drow { border-top: 1px solid var(--line); padding: 6px 0; }
+.mini-list { padding: 0 12px 10px; display: flex; flex-direction: column; }
+.mi { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: center; padding: 8px 2px; border-top: 1px solid var(--line); }
+.mi .aic { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; }
+.mi .aic.alta { background: rgba(239,68,68,.15); color: var(--grave); }
+.mi .aic.media, .mi .aic.baja { background: rgba(245,165,36,.14); color: var(--leve); }
+.mi-t { min-width: 0; display: flex; flex-direction: column; }
+.mi-t b { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mi-t span { color: var(--muted); font-size: 11.5px; }
+.badge { background: rgba(239,68,68,.18); color: #fca5a5; border-radius: 999px; font-size: 11px; padding: 1px 8px; }
+.src-i { display: flex; align-items: center; gap: 8px; padding: 7px 2px; border-top: 1px solid var(--line); color: var(--violet-2); font-size: 12.5px; }
+.tools-grid { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 6px; }
+.tools-grid span { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; padding: 4px 8px; border-radius: 7px; background: #0b1020; border: 1px solid var(--line); color: #c9c1ff; }
+.limits { margin: 4px 0 12px; padding: 0 14px 0 30px; color: #c3c9da; font-size: 12px; }
+.limits li { padding: 2px 0; }
+
+/* Pantalla 3: analítica */
+.analyticsview { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px; }
+.arow { display: grid; gap: 12px; }
+.arow1 { grid-template-columns: 1fr 1.25fr 1.25fr; height: 360px; }
+.arow2 { grid-template-columns: 1.6fr 1fr; height: 300px; }
+.arow .panel { min-height: 0; }
+.punct-wrap { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 10px; padding: 0 14px 12px; min-height: 0; }
+.punct-wrap .donut-wrap { padding: 0; }
+.bars-wrap { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); padding-left: 14px; }
+.bars-wrap svg.chart { flex: 1; }
+.sys-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 0 14px 14px; flex: 1; }
+.sys-cards .sc { display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 10px 12px; border-radius: 11px; background: #0d1222; border: 1px solid var(--line); }
+.sys-cards .sc span { color: var(--muted); font-size: 12px; }
+.sys-cards .sc b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.sys-cards .sc:last-child:nth-child(odd) { grid-column: 1 / 3; }
+
+@media (max-width: 1400px) {
+  .agentview { grid-template-columns: 230px minmax(0, 1fr) 300px; }
+  .mapview { grid-template-columns: 250px minmax(0, 1fr); }
+  .nav button { padding: 9px 10px; }
+}
+.view .left, .view .kpis, .view .mapcard, .view .bottom { grid-area: auto; }
+.kpi-k { white-space: nowrap; }

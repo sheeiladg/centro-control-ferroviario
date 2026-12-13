@@ -259,7 +259,11 @@ def procedures_search(q: str = Query(min_length=2, max_length=300), svc: Service
 
 @app.get("/ui-config")
 def ui_config():
-    return {"grafana_url": get_settings().grafana_url, "umbral_min": get_settings().delay_alert_min}
+    s = get_settings()
+    local = any(h in s.llm_base_url for h in ("localhost", "127.0.0.1", "host.docker.internal", ":11434"))
+    return {"grafana_url": s.grafana_url, "umbral_min": s.delay_alert_min, "modelo": s.llm_model,
+            "proveedor": "Ollama (local)" if local else s.llm_base_url.split("/")[2],
+            "respuestas_directas": s.fast_answers}
 
 
 @app.post("/chat")

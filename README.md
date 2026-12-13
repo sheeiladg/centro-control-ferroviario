@@ -72,17 +72,22 @@ Sin conexión a las APIs se pueden cargar datos **sintéticos** de demostración
 
 El panel es una página estática (`src/ccf/web/`) que consulta la API cada 30 segundos:
 
-- **Monitorización:** indicadores, mapa con los trenes coloreados por retraso, filtros
-  por servicio, estado y tipo de tráfico, trenes en seguimiento, alertas con análisis
-  del agente, evolución del retraso medio, puntualidad por servicio y estado del sistema.
-- **Agentes IA:** papel, herramientas y límites de cada agente, y uso de herramientas.
+- **Mapa:** mapa grande con la red ferroviaria y los trenes coloreados por retraso,
+  filtros por servicio, estado, tipo de tráfico y corredor o línea, tres indicadores con
+  su tendencia y una barra con el reparto de trenes por estado.
+- **Agente IA:** chat con el agente, preguntas sugeridas, estado del modelo, incidencias
+  que se pueden analizar con un clic, procedimientos citados en la última respuesta y
+  herramientas y límites del agente.
+- **Analítica:** indicadores, trenes con mayor retraso (con seguimiento), incidencias y
+  avisos, evolución del retraso medio, puntualidad por tipo de servicio y estado del sistema.
 - **Procedimientos (RAG):** documentos de la base de conocimiento y búsqueda directa
   que muestra los fragmentos que recuperaría el agente.
-- **Sistema:** métricas de la API y del modelo, y últimas ingestas.
+- **Sistema:** métricas de la API y del modelo, uso de herramientas y últimas ingestas.
 
 MapLibre GL JS (licencia BSD-3) se incluye en `src/ccf/web/vendor/` para no depender
 de una CDN. El contorno de provincias procede del proyecto
-[click_that_hood](https://github.com/codeforgermany/click_that_hood), simplificado.
+[click_that_hood](https://github.com/codeforgermany/click_that_hood), simplificado. La red ferroviaria del mapa son las vías de
+[Natural Earth](https://www.naturalearthdata.com) (dominio público) recortadas a España, solo orientativa.
 
 ## Modelo en la nube (opción rápida)
 
@@ -122,7 +127,7 @@ llamada cuesta varios segundos. Medidas aplicadas:
 - **Modelo más pequeño:** `CCF_LLM_MODEL=qwen3:4b` (por defecto en `.env.example`), unas dos
   veces más rápido que `qwen3:8b`.
 
-La latencia de cada llamada al modelo se ve en la pestaña *Monitorización* y en Grafana.
+La latencia de cada llamada al modelo se ve en la pestaña *Sistema* y en Grafana.
 
 ## Pruebas
 

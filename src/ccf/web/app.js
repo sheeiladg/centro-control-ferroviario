@@ -22,7 +22,8 @@ const CITIES = [
 
 const state = {
   threshold: 15, trains: [], anomalies: [], notices: [], history: [], status: null,
-  offProducts: new Set(), offLevels: new Set(), offTypes: new Set(),
+  offProducts: new Set(), offLevels: new Set(), offTypes: new Set(), offCorridors: new Set(),
+  view: "monitor", asked: [], cfg: null,
   search: "", detailTab: "resumen", alertTab: "anom", chat: [],
   follow: new Set(JSON.parse(localStorage.getItem("ccf-follow") || "[]")),
 };
@@ -33,7 +34,10 @@ const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;"
 const fmt = (n, d = 0) => Number(n).toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d });
 const hhmm = (d) => new Date(d).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Madrid" });
 const level = (d) => (d < 5 ? "ok" : d < state.threshold ? "leve" : "grave");
-const LEVEL_LABEL = { ok: "En hora", leve: "Con retraso", grave: "Retraso grave" };
+// Niveles del protocolo de retrasos (docs/protocolos/01): 0 en hora (< 5 min), 1 leve (5-14),
+// 2 relevante (15-29) y 3 grave (≥ 30). En el mapa, los niveles 2 y 3 se pintan en rojo.
+const LEVEL_LABEL = { ok: "En hora", leve: "Retraso leve", grave: "Relevante o grave" };
+const corridorOf = (t) => t.corridor || t.line || "Sin corredor asignado";
 
 async function api(path, options = {}) {
   // Las consultas de datos tienen 20 s de margen; el chat y los análisis, 5,5 minutos (el modelo va en CPU
@@ -73,6 +77,8 @@ const map = new maplibregl.Map({
     sources: {
       paises: { type: "geojson", data: "paises.geojson" },
       provincias: { type: "geojson", data: "provincias.geojson" },
+      // Red ferroviaria: vías de Natural Earth recortadas a España (solo orientativa)
+      red: { type: "geojson", data: "red.geojson" },
     },
     layers: [
       { id: "mar", type: "background", paint: { "background-color": "#060912" } },
@@ -80,6 +86,10 @@ const map = new maplibregl.Map({
       { id: "fronteras", type: "line", source: "paises", paint: { "line-color": "#2a3256", "line-width": 0.9 } },
       { id: "prov-fill", type: "fill", source: "provincias", paint: { "fill-color": "#121831", "fill-opacity": 0.6 } },
       { id: "prov-line", type: "line", source: "provincias", paint: { "line-color": "#232a4a", "line-width": 0.6 } },
+      { id: "red-sec", type: "line", source: "red", filter: ["!", ["get", "principal"]],
+        paint: { "line-color": "#3b3f7a", "line-width": ["interpolate", ["linear"], ["zoom"], 5, 0.6, 9, 1.4], "line-opacity": 0.7 } },
+      { id: "red-pri", type: "line", source: "red", filter: ["get", "principal"],
+        paint: { "line-color": "#6d5bd0", "line-width": ["interpolate", ["linear"], ["zoom"], 5, 1.1, 9, 2.4], "line-opacity": 0.85 } },
     ],
   },
 });
@@ -166,11 +176,12 @@ function setNet(ok) {
   const dot = $("#agent-dot");
   dot.className = "online" + (!ok ? " off" : ready ? "" : " loading");
   dot.title = !ok ? "Sin conexión con la API" : ready ? "Modelo cargado y listo" : "Cargando el modelo en Ollama…";
+  $("#agent-state-txt").textContent = !ok ? "Sin conexión" : ready ? "En línea" : "Cargando modelo";
 }
 
 const visible = () => {
   const q = state.search.trim().toLowerCase();
-  return state.trains.filter((t) => !state.offProducts.has(t.product) && !state.offLevels.has(t.level) && !state.offTypes.has(t.type) &&
+  return state.trains.filter((t) => !state.offProducts.has(t.product) && !state.offLevels.has(t.level) && !state.offTypes.has(t.type) && !state.offCorridors.has(corridorOf(t)) &&
     (!q || [t.train_code, t.origin, t.destination, t.next_station, t.product, t.corridor, t.line].some((v) => (v || "").toLowerCase().includes(q))));
 };
 
@@ -179,9 +190,11 @@ function render() {
   const trains = visible();
   map.getSource("trenes")?.setData({ type: "FeatureCollection",
     features: trains.map((t) => ({ type: "Feature", geometry: { type: "Point", coordinates: [t.longitude, t.latitude] }, properties: t })) });
-  renderFilters(); renderKpis(trains); renderDetail(trains); renderFollow(trains);
-  if (!state.explaining) renderAlerts();
-  renderChart(); renderDonut(trains); renderSystemMini();
+  renderFilters(); renderKpis(trains); renderDetail(trains); renderStatusbar(trains);
+  renderFollow(trains); renderAlerts(); renderAgentIncidents();
+  // Las gráficas necesitan saber su anchura: solo se dibujan si su pantalla está a la vista
+  if (state.view === "monitor") renderSparks();
+  if (state.view === "analytics") { renderChart(); renderDonut(trains); renderPunctBars(trains); renderSystemMini(); }
 }
 
 function check(on, label, n, attr, swatch) {
@@ -198,6 +211,8 @@ function renderFilters() {
   const byType = countBy(state.trains, "type");
   $("#f-type").innerHTML = [["long_distance", "Larga y media distancia"], ["commuter", "Cercanías"]]
     .map(([k, label]) => check(!state.offTypes.has(k), label, byType[k] || 0, `data-ttype="${k}"`)).join("");
+  const corridors = Object.entries(countBy(state.trains.map((t) => ({ c: corridorOf(t) })), "c")).sort((a, b) => b[1] - a[1]).slice(0, 14);
+  $("#f-corridor").innerHTML = corridors.map(([c, n]) => check(!state.offCorridors.has(c), c, n, `data-corr="${esc(c)}"`)).join("");
 }
 
 function countBy(arr, key) { return arr.reduce((acc, x) => ((acc[x[key]] = (acc[x[key]] || 0) + 1), acc), {}); }
@@ -205,19 +220,38 @@ function countBy(arr, key) { return arr.reduce((acc, x) => ((acc[x[key]] = (acc[
 function renderKpis(trains) {
   const delayed = trains.filter((t) => t.delay_min >= 5).length;
   const punct = trains.length ? (100 * trains.filter((t) => t.delay_min < 5).length) / trains.length : 0;
-  const h = state.history;
-  const ref = h.find((x) => Date.now() - new Date(x.t + "Z") <= 3600e3) || h[0];
+  const ref = refPoint();
+  const nowN = state.trains.length;
+  // La variación solo se muestra si el punto de referencia es comparable (evita el "+18.000 %"
+  // que salía cuando el primer punto del histórico tenía muy pocos trenes).
+  const comparable = ref && ref.trenes >= 0.5 * nowN && ref.trenes <= 2 * nowN;
+  const dTrains = comparable ? signed(100 * (nowN - ref.trenes) / ref.trenes, 1, "%") : "";
+  const avg = trains.length ? trains.reduce((s, t) => s + t.delay_min, 0) / trains.length : 0;
   $("#k-trains").textContent = fmt(trains.length);
-  $("#k-trains-d").textContent = ref && ref.trenes ? signed(100 * (state.trains.length - ref.trenes) / ref.trenes, 1, "%") : "";
-  $("#k-trains-d").className = "kpi-d green";
+  $("#k-trains-d").textContent = dTrains;
+  $("#a-trains").textContent = fmt(trains.length);
+  $("#a-trains-d").textContent = dTrains;
+  $("#a-avg").textContent = `${fmt(avg, 1)} min`;
+  const dAvg = comparable ? avg - ref.retraso_medio : null;
+  $("#a-avg-d").textContent = dAvg === null ? "" : `${dAvg <= 0 ? "↓" : "↑"} ${fmt(Math.abs(dAvg), 1)} min`;
+  $("#a-avg-d").className = "kpi-d " + (dAvg !== null && dAvg > 0.05 ? "red" : "green");
+  $("#a-incid").textContent = fmt(state.anomalies.length + state.notices.length);
+  $("#a-incid-d").textContent = state.anomalies.length ? `${state.anomalies.length} anomalías` : "";
   $("#k-delayed").textContent = fmt(delayed);
   $("#k-delayed-d").textContent = trains.length ? `${fmt((100 * delayed) / trains.length, 1)}%` : "";
   $("#k-incid").textContent = fmt(state.anomalies.length + state.notices.length);
   $("#k-incid-d").textContent = state.anomalies.length ? `${state.anomalies.length} anomalías` : "";
   $("#k-punct").textContent = trains.length ? `${fmt(punct, 1)}%` : "–";
-  const dp = ref ? punct - ref.pct_puntuales : null;
+  const dp = comparable ? punct - ref.pct_puntuales : null;
   $("#k-punct-d").textContent = dp === null ? "" : `${dp >= 0 ? "↑" : "↓"} ${fmt(Math.abs(dp), 1)} p.p.`;
   $("#k-punct-d").className = "kpi-d " + (dp !== null && dp < 0 ? "red" : "green");
+}
+// Punto del histórico más cercano a "hace 1 hora"
+function refPoint() {
+  const h = state.history;
+  if (h.length < 2) return null;
+  const target = Date.now() - 3600e3;
+  return h.slice(0, -1).reduce((best, p) => (Math.abs(new Date(p.t + "Z") - target) < Math.abs(new Date(best.t + "Z") - target) ? p : best));
 }
 function signed(v, d, unit) { return `${v >= 0 ? "+" : "−"}${fmt(Math.abs(v), d)}${unit}`; }
 
@@ -230,11 +264,69 @@ function renderDetail(trains) {
     ["Retraso medio", `${fmt(avg, 1)} min`], ["Tren más retrasado", worst ? `+${worst.delay_min} min` : "–", "red"],
   ] : [
     ["En hora (< 5 min)", fmt(trains.filter((t) => t.level === "ok").length)],
-    [`Con retraso (5–${state.threshold - 1} min)`, fmt(trains.filter((t) => t.level === "leve").length)],
-    [`Grave (≥ ${state.threshold} min)`, fmt(trains.filter((t) => t.level === "grave").length), "red"],
+    [`Leve (5–${state.threshold - 1} min)`, fmt(trains.filter((t) => t.level === "leve").length)],
+    [`Relevante (${state.threshold}–29 min)`, fmt(trains.filter((t) => t.delay_min >= state.threshold && t.delay_min < 30).length)],
+    ["Grave, nivel 3 (≥ 30 min)", fmt(trains.filter((t) => t.delay_min >= 30).length), "red"],
     ["Afectados por alertas", fmt(trains.filter((t) => t.flag).length)],
   ];
   $("#detail-body").innerHTML = rows.map(([k, v, c]) => `<div class="drow"><span>${esc(k)}</span><b class="${c || ""}">${esc(v)}</b></div>`).join("");
+}
+
+function renderStatusbar(trains) {
+  const n = trains.length || 1;
+  const c = countBy(trains, "level");
+  const pct = (k) => `${fmt((100 * (c[k] || 0)) / n, 1)}%`;
+  const corridors = new Set(trains.map(corridorOf)).size;
+  const stations = new Set(trains.flatMap((t) => [t.origin, t.destination, t.next_station]).filter(Boolean)).size;
+  const last = state.status?.datos_de;
+  const item = (color, label, v, sub) => `<div class="sb-i"><i style="background:${color}"></i><div><div class="sb-k">${esc(label)}</div><div class="sb-v">${esc(v)} <span>${esc(sub)}</span></div></div></div>`;
+  $("#statusbar").innerHTML = item(COLORS.ok, "En hora", fmt(c.ok || 0), pct("ok")) + item(COLORS.leve, "Retraso leve", fmt(c.leve || 0), pct("leve")) +
+    item(COLORS.grave, "Relevante o grave", fmt(c.grave || 0), pct("grave")) +
+    item("#8b6cf6", "Corredores y líneas", fmt(corridors), "activos") + item("#5b8def", "Estaciones", fmt(stations), "en ruta") +
+    `<div class="sb-i sb-time"><div><div class="sb-k">Última actualización</div><div class="sb-v">${last ? esc(hhmm(last)) : esc(hhmm(Date.now()))}</div></div></div>`;
+}
+
+function sparkline(svg, values, color) {
+  const W = svg.clientWidth || 110, H = svg.clientHeight || 36;
+  if (values.length < 2) { svg.innerHTML = ""; return; }
+  const min = Math.min(...values), max = Math.max(...values), span = max - min || 1;
+  const pts = values.map((v, i) => `${((i * (W - 4)) / (values.length - 1) + 2).toFixed(1)},${(H - 3 - ((v - min) / span) * (H - 6)).toFixed(1)}`);
+  svg.innerHTML = `<polyline points="${pts.join(" ")}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round"/>`;
+}
+function renderSparks() {
+  const h = state.history;
+  sparkline($("#sp-trains"), h.map((p) => p.trenes), "#8b6cf6");
+  sparkline($("#sp-delayed"), h.map((p) => p.pct_retrasados), COLORS.leve);
+  sparkline($("#sp-delay"), h.map((p) => p.retraso_medio), COLORS.grave);
+}
+
+function renderAgentIncidents() {
+  $("#agent-anom-n").textContent = state.anomalies.length;
+  $("#agent-incidents").innerHTML = state.anomalies.length ? state.anomalies.slice(0, 6).map((a, i) => `
+    <div class="mi"><span class="aic ${esc(a.severity)}">${ICON.warn}</span>
+      <div class="mi-t"><b>${esc(a.title)}</b><span>${esc(KIND_LABELS[a.kind] || a.kind)}</span></div>
+      <button class="mini" data-explain="${i}">Analizar</button></div>`).join("") : '<div class="empty">Sin situaciones anómalas.</div>';
+}
+
+function renderPunctBars(trains) {
+  const svg = $("#punct-bars");
+  const groups = Object.entries(countBy(trains, "product")).sort((a, b) => b[1] - a[1]).slice(0, 7);
+  const W = svg.clientWidth || 300, H = svg.clientHeight || 170, L = 28, B = 30, T = 14, R = 4;
+  if (!groups.length) { svg.innerHTML = ""; return; }
+  const y = (v) => T + (H - T - B) * (1 - v / 100);
+  const bw = (W - L - R) / groups.length;
+  const grid = [0, 50, 100].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#1f2740"/><text x="0" y="${y(v) + 3}">${v}%</text>`).join("");
+  const bars = groups.map(([name], i) => {
+    const set = trains.filter((t) => t.product === name);
+    const p = (100 * set.filter((t) => t.delay_min < 5).length) / set.length;
+    const x = L + i * bw + bw * 0.2, w = bw * 0.6;
+    const label = name.length > 10 ? name.slice(0, 9) + "…" : name;
+    return `<rect x="${x}" y="${y(p)}" width="${w}" height="${y(0) - y(p)}" rx="3" fill="${SERIES[i % SERIES.length]}"/>
+      <text x="${x + w / 2}" y="${y(p) - 4}" text-anchor="middle" fill="#e8ebf5">${fmt(p, 0)}%</text>
+      <text x="${x + w / 2}" y="${H - 14}" text-anchor="middle">${esc(label)}</text>
+      <text x="${x + w / 2}" y="${H - 3}" text-anchor="middle">${fmt(set.length)} trenes</text>`;
+  }).join("");
+  svg.innerHTML = grid + bars;
 }
 
 function renderFollow(trains) {
@@ -283,7 +375,7 @@ function renderChart() {
     const y = (v) => T + (H - T - B) * (1 - v / yMax);
     const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.retraso_medio).toFixed(1)}`).join("");
     const grid = [0, 0.5, 1].map((f) => `<line x1="${L}" x2="${W - R}" y1="${y(yMax * f)}" y2="${y(yMax * f)}" stroke="#1f2740"/><text x="2" y="${y(yMax * f) + 3}">${fmt(yMax * f)}</text>`).join("");
-    const step = Math.max(1, Math.floor(pts.length / 4));
+    const step = Math.max(1, Math.ceil(pts.length / Math.max(2, Math.floor((W - L) / 70))));
     const labels = pts.map((p, i) => (i % step === 0 ? `<text x="${x(i) - 12}" y="${H - 3}">${hhmm(p.t + "Z")}</text>` : "")).join("");
     svg.innerHTML = `<defs><linearGradient id="ga" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#8b6cf6" stop-opacity=".45"/><stop offset="1" stop-color="#8b6cf6" stop-opacity="0"/></linearGradient></defs>
       ${grid}<path d="${line}L${x(pts.length - 1)},${y(0)}L${x(0)},${y(0)}Z" fill="url(#ga)"/>
@@ -291,7 +383,7 @@ function renderChart() {
       <circle cx="${x(pts.length - 1)}" cy="${y(ys.at(-1))}" r="3.5" fill="#c4b5fd"/>${labels}`;
   }
   const cur = pts.at(-1)?.retraso_medio ?? state.status?.retraso_medio ?? 0;
-  const ref = pts.find((p) => Date.now() - new Date(p.t + "Z") <= 3600e3) || pts[0];
+  const ref = refPoint();
   const d = ref ? cur - ref.retraso_medio : 0;
   $("#chart-side").innerHTML = `<div class="big">${fmt(cur, 1)} min</div><div class="muted small">actual</div>
     ${ref ? `<div class="delta" style="color:${d <= 0 ? "var(--ok)" : "var(--grave)"}">${d <= 0 ? "↓" : "↑"} ${fmt(Math.abs(d), 1)} min</div><div class="muted small">vs. hace 1 h</div>` : ""}`;
@@ -346,13 +438,14 @@ async function renderSystemMini() {
       ["Uso del modelo (tokens)", fmt(m.tokens)],
       ["Bloqueos de guardrails", fmt(m.blocks)],
     ];
-    $("#sys-mini").innerHTML = rows.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("");
+    $("#sys-mini").innerHTML = rows.map(([k, v]) => `<div class="sc"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("");
   } catch (_) { $("#sys-mini").innerHTML = '<div class="empty">Métricas no disponibles.</div>'; }
 }
 
 function focusTrains(ids) {
   const pts = state.trains.filter((t) => ids.includes(t.id));
   if (!pts.length) return;
+  if (state.view !== "monitor") showView("monitor");
   if (pts.length === 1) {
     map.flyTo({ center: [pts[0].longitude, pts[0].latitude], zoom: 9 });
     new maplibregl.Popup({ offset: 10 }).setLngLat([pts[0].longitude, pts[0].latitude]).setHTML(popupHTML(pts[0])).addTo(map);
@@ -375,48 +468,73 @@ document.addEventListener("click", (e) => {
   if ((t = el("[data-product]"))) { flip(state.offProducts, t.dataset.product); render(); return; }
   if ((t = el("[data-level]"))) { flip(state.offLevels, t.dataset.level); render(); return; }
   if ((t = el("[data-ttype]"))) { flip(state.offTypes, t.dataset.ttype); render(); return; }
+  if ((t = el("[data-corr]"))) { flip(state.offCorridors, t.dataset.corr); render(); return; }
+  if ((t = el("#clear-filters"))) { [state.offProducts, state.offLevels, state.offTypes, state.offCorridors].forEach((s) => s.clear()); state.search = ""; $("#search").value = ""; render(); return; }
+  if ((t = el("#new-chat"))) { newChat(); return; }
+  if ((t = el("[data-ask]"))) { ask(t.dataset.ask); return; }
   if ((t = el(".ft[data-id]"))) { focusTrains([t.dataset.id]); return; }
   if ((t = el("[data-locate]"))) { focusTrains(state.anomalies[+t.dataset.locate].train_ids); return; }
   if ((t = el("[data-explain]"))) { explain(+t.dataset.explain, t); return; }
   if ((t = el("#detail-seg button"))) { state.detailTab = t.dataset.d; segOn(t); renderDetail(visible()); return; }
   if ((t = el("#alert-seg button"))) { state.alertTab = t.dataset.a; segOn(t); renderAlerts(); return; }
-  if ((t = el(".nav button"))) { showView(t.dataset.view, t); return; }
-  if ((t = el("#suggest button"))) { $("#chat-input").value = t.textContent; $("#chat-form").requestSubmit(); }
+  if ((t = el(".nav button"))) { showView(t.dataset.view); return; }
+  if ((t = el("#suggest button"))) { ask(t.textContent); }
 });
 const flip = (set, v) => (set.has(v) ? set.delete(v) : set.add(v));
 const segOn = (b) => b.parentElement.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
 
-async function explain(i, btn) {
-  const box = $(`#an-${i}`);
-  btn.disabled = true; btn.textContent = "Analizando...";
-  box.classList.remove("hidden");
-  state.explaining = true;  // no repintar la lista mientras se escribe el análisis
-  const res = await streamAgent("/anomalies/explain/stream", { index: i }, box);
-  box.textContent = res.answer + (res.elapsed ? `  (${res.elapsed} s)` : "");
-  state.explaining = false;
-  btn.disabled = false; btn.textContent = "Analizar";
+// "Analizar" lleva la incidencia a la pantalla del agente y escribe allí el análisis
+async function explain(i) {
+  const a = state.anomalies[i];
+  if (!a || state.busy) return;
+  showView("agent");
+  addMsg("user", `Analiza esta incidencia: ${a.title}`);
+  rememberQuestion(`Analizar: ${a.title}`);
+  await runAgent("/anomalies/explain/stream", { index: i }, null);
 }
 
 // ---------------------------------------------------------------- agente
-$("#chat-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const input = $("#chat-input");
-  const q = input.value.trim();
-  if (!q) return;
-  input.value = "";
-  $("#suggest").classList.add("hidden");
+$("#chat-form").addEventListener("submit", (e) => { e.preventDefault(); ask($("#chat-input").value); });
+
+async function ask(text) {
+  const q = (text || "").trim();
+  if (!q || state.busy) return;
+  if (state.view !== "agent") showView("agent");
+  $("#chat-input").value = "";
   addMsg("user", q);
+  rememberQuestion(q);
+  await runAgent("/chat/stream", { question: q, history: state.chat.slice(-6) }, q);
+}
+
+async function runAgent(path, body, q) {
+  state.busy = true;
   const live = addMsg("bot typing", "");
-  const res = await streamAgent("/chat/stream", { question: q, history: state.chat.slice(-6) }, live.querySelector(".bubble"));
+  const res = await streamAgent(path, body, live.querySelector(".bubble"));
   live.remove();
-  if (res) {
-    const tools = res.direct ? ["respuesta directa con datos, sin modelo", ...res.tools_used] : res.tools_used;
-    // El chat muestra texto plano: quitamos las marcas de negrita de Markdown que a veces añade el modelo
-    const plain = res.answer.replace(/\n*Fuentes: .*$/s, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#+\s*/gm, "");
-    addMsg("bot", plain, res.sources, tools, res.elapsed);
-    state.chat.push({ role: "user", content: q }, { role: "assistant", content: res.answer });
-  }
-});
+  state.busy = false;
+  if (!res) return;
+  const tools = res.direct ? ["respuesta directa con datos, sin modelo", ...(res.tools_used || [])] : res.tools_used;
+  // El chat muestra texto plano: quitamos las marcas de negrita de Markdown que a veces añade el modelo
+  const plain = res.answer.replace(/\n*Fuentes: .*$/s, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#+\s*/gm, "");
+  addMsg("bot", plain, res.sources, tools, res.elapsed);
+  renderLastSources(res.sources || []);
+  if (q) state.chat.push({ role: "user", content: q }, { role: "assistant", content: res.answer });
+}
+
+function rememberQuestion(q) {
+  state.asked.unshift(q);
+  $("#q-history").innerHTML = state.asked.slice(0, 8).map((x) => `<button data-ask="${esc(x.replace(/^Analizar: /, "¿Qué está pasando con: ") )}" title="Volver a preguntar">${esc(x)}</button>`).join("");
+}
+function renderLastSources(sources) {
+  $("#last-sources").innerHTML = sources.length
+    ? sources.map((s) => `<div class="src-i"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg>${esc(s)}</div>`).join("")
+    : '<div class="empty">La última respuesta no ha necesitado procedimientos.</div>';
+}
+function newChat() {
+  state.chat = [];
+  $("#chat-log").innerHTML = '<div class="msg bot"><div class="bubble">Nueva conversación. ¿Qué quieres consultar?</div></div>';
+  $("#last-sources").innerHTML = '<div class="empty">Aparecerán cuando la IA cite un procedimiento.</div>';
+}
 
 // Lee la respuesta del agente según se genera (NDJSON) y va pintando pasos y texto en `box`.
 async function streamAgent(path, body, box) {
@@ -496,14 +614,32 @@ function addMsg(cls, text, sources = [], tools = [], elapsed = null) {
 }
 
 // ---------------------------------------------------------------- otras vistas
-async function showView(view, btn) {
+function showView(view) {
+  state.view = view;
   document.querySelectorAll(".view").forEach((v) => v.classList.add("hidden"));
-  $(`#view-${view === "monitor" ? "monitor" : view}`).classList.remove("hidden");
-  document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b === btn));
+  $(`#view-${view}`).classList.remove("hidden");
+  document.querySelectorAll(".nav button").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
   if (view === "monitor") map.resize();
   if (view === "rag") loadDocs();
-  if (view === "system") loadSystem();
-  if (view === "agents") loadAgents();
+  if (view === "system") { loadSystem(); loadAgents(); }
+  if (view === "agent") loadAgentInfo();
+  if (view === "monitor" || view === "analytics") render();
+}
+
+async function loadAgentInfo() {
+  try {
+    if (!state.cfg) state.cfg = await api("/ui-config");
+    if (!state.docs) state.docs = await api("/procedures");
+    const c = state.cfg;
+    const sections = state.docs.reduce((s, d) => s + d.apartados.length, 0);
+    const rows = [
+      ["Modelo", c.modelo || "–"], ["Proveedor", c.proveedor || "–"],
+      ["Respuestas directas", c.respuestas_directas ? "Activadas" : "Desactivadas"],
+      ["Procedimientos indexados", `${fmt(state.docs.length)} documentos · ${fmt(sections)} apartados`],
+      ["Datos de la red", state.status?.datos_de ? `${fmt(state.trains.length)} trenes · ${hhmm(state.status.datos_de)}` : "–"],
+    ];
+    $("#agent-info").innerHTML = rows.map(([k, v]) => `<div class="drow"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("");
+  } catch (err) { $("#agent-info").innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }
 
 async function loadDocs() {
@@ -546,4 +682,5 @@ async function loadAgents() {
   } catch (err) { toast(err.message); }
 }
 
+window.addEventListener("resize", () => { if (state.view === "analytics" || state.view === "monitor") render(); });
 refreshLoop();
