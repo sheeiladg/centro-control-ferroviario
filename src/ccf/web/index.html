@@ -24,8 +24,7 @@
     <button class="on" data-view="monitor"><svg viewBox="0 0 24 24"><path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15M15 6v15"/></svg>Monitorización</button>
     <button data-view="agents"><svg viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/></svg>Agentes IA</button>
     <button data-view="rag"><svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h6v18H6a2 2 0 0 1-2-2zM12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6"/></svg>Procedimientos (RAG)</button>
-    <button data-view="analytics"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Analítica</button>
-    <button data-view="system"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Sistema</button>
+    <button data-view="system"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Sistema</button>
   </nav>
   <div class="top-right">
     <div class="pill" id="net-pill"><span class="dot"></span><span id="net-text">Conectando</span></div>
@@ -87,7 +86,6 @@
       <div class="lg"><i style="background:var(--leve)"></i>Con retraso (&lt; <span class="thr">15</span> min)</div>
       <div class="lg"><i style="background:var(--grave)"></i>Retraso grave (≥ <span class="thr">15</span> min)</div>
       <div class="lg"><i class="ring"></i>Afectado por una alerta</div>
-      <div class="lg"><i class="rail"></i>Red ferroviaria principal</div>
     </div>
   </section>
 
@@ -119,12 +117,16 @@
       <div class="alert-list" id="alert-list"></div>
     </div>
     <div class="card panel">
-      <div class="card-head"><span><svg class="ic" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Evolución del retraso medio</span><span class="muted small">últimas 4 h</span></div>
+      <div class="card-head"><span><svg class="ic" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Evolución del retraso medio</span></div>
       <div class="chart-wrap"><svg id="chart-delay" class="chart"></svg><div class="chart-side" id="chart-side"></div></div>
     </div>
     <div class="card panel">
-      <div class="card-head"><span><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>Puntualidad por tipo de servicio</span></div>
+      <div class="card-head"><span><svg class="ic" viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 7-9"/></svg>Puntualidad por tipo de servicio</span></div>
       <div class="donut-wrap"><svg id="donut" viewBox="0 0 120 120"></svg><div class="donut-legend" id="donut-legend"></div></div>
+    </div>
+    <div class="card panel">
+      <div class="card-head"><span><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Sistema y agentes</span></div>
+      <div class="sys-list" id="sys-mini"></div>
     </div>
   </section>
 </main>
@@ -152,23 +154,6 @@
   <form class="rag-search" id="rag-form"><input id="rag-q" placeholder="Ej.: qué hacer ante un fallo de catenaria" maxlength="300"><button class="btn-primary">Buscar</button></form>
   <div id="rag-results"></div>
   <div class="cols3" id="rag-docs"></div>
-</main>
-
-<!-- ============================================================ Vista: Analítica -->
-<main class="view page wide hidden" id="view-analytics">
-  <div class="page-head"><div><h2>Analítica</h2>
-    <p class="muted">Indicadores calculados con los datos guardados por la ingesta. Se actualizan con cada refresco del panel.</p></div>
-    <div class="seg" id="an-range"><button data-h="4">4 h</button><button class="on" data-h="12">12 h</button><button data-h="24">24 h</button></div></div>
-  <div class="cols4" id="an-kpis"></div>
-  <div class="cols2">
-    <div class="card panel tall"><div class="card-head"><span>Puntualidad de la red (%)</span></div><svg class="chart" id="an-punct"></svg></div>
-    <div class="card panel tall"><div class="card-head"><span>Trenes en circulación</span></div><svg class="chart" id="an-trains"></svg></div>
-  </div>
-  <div class="cols3">
-    <div class="card panel"><div class="card-head"><span>Retraso medio por tipo de servicio</span></div><div class="bars" id="an-products"></div></div>
-    <div class="card panel"><div class="card-head"><span>Corredores con más retraso</span></div><div class="bars" id="an-corridors"></div></div>
-    <div class="card panel"><div class="card-head"><span>Distribución de retrasos</span></div><div class="bars" id="an-hist"></div></div>
-  </div>
 </main>
 
 <!-- ============================================================ Vista: Sistema -->
