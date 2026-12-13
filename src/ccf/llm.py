@@ -12,7 +12,6 @@ from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any, Protocol
 
-import httpx
 from openai import OpenAI
 
 from ccf import metrics
@@ -32,7 +31,9 @@ class OpenAICompatibleLLM:
         # max_retries=0: si el modelo no responde, se informa del error en vez de repetir la
         # llamada (con un modelo en CPU, 2 reintentos podían dejar una pregunta esperando 6 minutos).
         self.client = OpenAI(base_url=s.llm_base_url, api_key=s.llm_api_key,
-                             timeout=httpx.Timeout(s.llm_timeout_s, connect=10.0), max_retries=0)
+                             timeout=s.llm_timeout_s, max_retries=0)
+        # El tiempo se pasa como número: las versiones recientes de la librería openai usan
+        # su propio cliente HTTP y rechazan un objeto httpx.Timeout.
         self.timeout_s = s.llm_timeout_s
 
     def _kwargs(self, messages: list[dict], tools: list[dict] | None) -> dict:

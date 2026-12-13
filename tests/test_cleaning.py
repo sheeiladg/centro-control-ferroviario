@@ -26,3 +26,13 @@ def test_clean_alerts_ignora_textos_vacios():
     ]}
     alerts = clean_alerts(raw)
     assert len(alerts) == 1 and alerts[0].text == "Incidencia en vía 2"
+
+
+def test_dates_without_timezone_are_treated_as_utc():
+    from datetime import timezone
+
+    from ccf.data.cleaning import _parse_dt
+
+    assert _parse_dt("2026-12-13T18:50:00").tzinfo == timezone.utc
+    assert _parse_dt("2026-12-13T18:50:00Z").tzinfo is not None
+    assert _parse_dt("no es una fecha") is None

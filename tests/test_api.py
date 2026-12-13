@@ -93,3 +93,17 @@ def test_llm_error_messages_are_understandable():
 
 def test_status_reports_model_state():
     assert "modelo_listo" in client.get("/status").json()
+
+
+def test_unexpected_errors_explain_the_cause():
+    import asyncio
+    import json as _json
+
+    from starlette.requests import Request
+
+    from ccf.api.main import unexpected_error
+
+    req = Request({"type": "http", "method": "GET", "path": "/status", "headers": [], "query_string": b""})
+    resp = asyncio.run(unexpected_error(req, ValueError("fallo de prueba")))
+    assert resp.status_code == 500
+    assert "fallo de prueba" in _json.loads(resp.body)["detail"]

@@ -140,3 +140,10 @@ def test_real_llm_client_can_warm_up_model():
     from ccf.llm import OpenAICompatibleLLM
 
     assert callable(getattr(OpenAICompatibleLLM, "warmup", None))
+
+
+def test_real_llm_client_can_be_created():
+    from ccf.llm import OpenAICompatibleLLM
+
+    llm = OpenAICompatibleLLM()  # no conecta con nada: solo crea el cliente
+    assert llm.timeout_s > 0

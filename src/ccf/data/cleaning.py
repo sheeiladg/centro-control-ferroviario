@@ -20,9 +20,12 @@ def _parse_dt(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
+    # Algunas fechas llegan sin zona horaria. Las tratamos como UTC para no mezclar
+    # fechas "con" y "sin" zona, que Python no permite comparar ni restar.
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def station_names(raw: dict) -> dict[str, str]:
@@ -87,7 +90,7 @@ def clean_fleet(raw: dict, stations: dict[str, str] | None = None) -> FleetSnaps
             by_id[train.id] = train
         else:
             discarded += 1
-    updated = _parse_dt(raw.get("updatedAt")) or max((t.observed_at for t in by_id.values()), default=datetime.now())
+    updated = _parse_dt(raw.get("updatedAt")) or max((t.observed_at for t in by_id.values()), default=datetime.now(timezone.utc))
     return FleetSnapshot(trains=list(by_id.values()), updated_at=updated, discarded=discarded)
 
 

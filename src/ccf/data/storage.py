@@ -176,7 +176,7 @@ class Storage:
                       corridor=r["corridor"], line=r["line"], origin=r["origin"], destination=r["destination"],
                       next_station=r["next_station"], latitude=r["latitude"], longitude=r["longitude"],
                       delay_min=r["delay_min"], speed_kmh=r["speed_kmh"],
-                      observed_at=datetime.fromisoformat(r["observed_at"])) for r in rows]
+                      observed_at=_aware(r["observed_at"])) for r in rows]
 
     def delay_history(self, since: datetime) -> list[sqlite3.Row]:
         return self._query(
@@ -207,3 +207,9 @@ class Storage:
         return [{"t": r["minuto"], "trenes": r["trenes"], "retraso_medio": round(r["retraso_medio"], 2),
                  "pct_retrasados": round(100 * r["retrasados"] / r["trenes"], 1),
                  "pct_puntuales": round(100 * r["puntuales"] / r["trenes"], 1)} for r in rows]
+
+
+def _aware(value: str) -> datetime:
+    """Fecha guardada → datetime con zona (las antiguas sin zona se toman como UTC)."""
+    dt = datetime.fromisoformat(value)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)

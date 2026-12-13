@@ -15,7 +15,7 @@ from pathlib import Path
 from statistics import mean
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
@@ -102,6 +102,14 @@ def get_services() -> Services:
             kb = KnowledgeBase.build(s.docs_dir)
         _services = Services(Storage(s.db_path), kb, llm)
     return _services
+
+
+# ---- errores inesperados ---------------------------------------------------
+@app.exception_handler(Exception)
+async def unexpected_error(request: Request, exc: Exception):
+    """En vez de un "Internal Server Error" sin más, el panel recibe la causa (y queda en el log)."""
+    log.exception("Error en %s", request.url.path)
+    return JSONResponse(status_code=500, content={"detail": f"Error interno en {request.url.path}: {exc.__class__.__name__}: {exc}"})
 
 
 # ---- métricas HTTP --------------------------------------------------------
