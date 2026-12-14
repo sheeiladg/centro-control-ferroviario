@@ -1,193 +1,188 @@
 # Centro de control ferroviario con IA agéntica
 
-Aplicación que monitoriza la red ferroviaria española en tiempo real, detecta
-situaciones anómalas (retrasos fuera de lo normal, retrasos en cadena en un
-corredor, incidencias que afectan a varias líneas) y permite consultar en
-lenguaje natural tanto el estado de la red como los protocolos de actuación.
+**🔗 Demo en directo: [centro-control-ferroviario.onrender.com](https://centro-control-ferroviario.onrender.com)**
 
-## Componentes
+Panel de control de la red ferroviaria española en tiempo real con un asistente de IA. Muestra dónde está
+cada tren y cuánto retraso lleva, detecta situaciones anómalas y responde preguntas en lenguaje natural
+sobre la red y sobre los protocolos de actuación, citando siempre la fuente.
 
-| Componente | Qué hace | Dónde |
+Es un proyecto académico de la asignatura *Programación Avanzada y Entornos de Desarrollo para la IA*.
+
+> La demo usa el plan gratuito de Render: si nadie la ha visitado en los últimos 15 minutos, la primera
+> carga tarda alrededor de un minuto mientras el servidor arranca.
+
+![Pantalla del mapa](docs/capturas/mapa.png)
+
+## Qué hace
+
+**Mapa.** Unos 450 trenes de larga distancia, media distancia y Cercanías aparecen sobre la red
+ferroviaria, coloreados según su retraso:
+
+- verde: en hora (menos de 5 min);
+- ámbar: retraso leve (de 5 a 14 min);
+- rojo: retraso relevante o grave (15 min o más).
+
+Se pueden filtrar por tipo de servicio, estado, tipo de tráfico y corredor o línea. Arriba hay
+indicadores con su tendencia y abajo un resumen del estado de la red. Los datos se actualizan cada minuto.
+
+**Agente IA.** Un chat para preguntar por la red en lenguaje natural:
+
+- *«¿Qué incidencias hay ahora y a qué trenes afectan?»*
+- *«¿Dónde está el tren 04151?»*: ubicación aproximada («a unos 20 km al noroeste de Valladolid»),
+  próxima parada y un minimapa con el tren resaltado.
+- *«¿Está recuperando o perdiendo tiempo?»*: evolución de su retraso con una minigráfica.
+- *«¿Es normal su retraso?»*: comparación con los trenes de su mismo tipo y corredor.
+- *«¿Qué trenes tiene cerca?»*: indica si el retraso es aislado o si afecta a toda la zona, lo que
+  apuntaría a una incidencia en la vía.
+- *«¿Cómo está Valencia?»*: trenes que salen, llegan o paran allí, retrasos y avisos de Cercanías.
+- *«¿Qué dice el protocolo ante un retraso grave?»*: respuesta basada en los procedimientos, con cita.
+
+Debajo de cada respuesta hay botones con el siguiente paso lógico: seguir el tren, verlo en el mapa,
+compararlo o consultar el protocolo.
+
+![Chat con minimapa y minigráfica](docs/capturas/chat-tren.png)
+
+**Analítica.** Indicadores de la red, trenes con mayor retraso (se pueden marcar para seguirlos),
+incidencias y avisos, evolución del retraso medio, puntualidad por tipo de servicio y estado del sistema.
+Cada incidencia tiene un botón *Analizar* que pide a la IA una explicación y una propuesta de actuación
+según los protocolos.
+
+![Analítica](docs/capturas/analitica.png)
+
+**Procedimientos (RAG).** Los documentos de la base de conocimiento y un buscador que muestra exactamente
+qué fragmentos recuperaría el agente.
+
+**Sistema.** Métricas de la API y del modelo, uso de las herramientas del agente y registro de ingestas.
+
+## Cómo funciona
+
+```
+RadarDeTrenes ─┐
+               ├─► ingesta y limpieza ─► SQLite ─► API (FastAPI) ─► panel web (MapLibre)
+Renfe Data ────┘                                       │
+                                                       ├─► detección de anomalías
+           protocolos ─► índice RAG ─────────► agentes de IA ─► modelo de lenguaje
+                                                       │
+                                                 /metrics ─► Prometheus ─► Grafana
+```
+
+| Parte | Qué hace | Código |
 |---|---|---|
-| **Datos** | Descarga trenes (RadarDeTrenes) y avisos de Cercanías (Renfe Data), los limpia y los guarda en SQLite | `src/ccf/data/` |
-| **Detección** | Tres detectores explicables de anomalías | `src/ccf/analysis/` |
-| **RAG** | Base de conocimiento sobre los protocolos, con citas a la fuente | `src/ccf/rag/`, `docs/protocolos/` |
-| **Agentes** | Asistente (chat) y analista de alertas, con herramientas de solo lectura y guardrails | `src/ccf/agents/` |
-| **API** | FastAPI: estado, trenes, anomalías, histórico, RAG, chat y `/metrics` | `src/ccf/api/` |
-| **UI** | Panel web (HTML, CSS y JavaScript con MapLibre) servido por la propia API: mapa, filtros, alertas, gráficas y agente | `src/ccf/web/` |
-| **Monitorización** | Prometheus + panel de Grafana (sistema, modelo y dato de la red) | `monitoring/` |
-| **Contenedores** | Toda la aplicación con `docker compose up` | `Dockerfile`, `docker-compose.yml` |
-| **CI** | GitHub Actions: lint, pruebas y construcción de la imagen | `.github/workflows/ci.yml` |
+| **Datos** | Descarga cada minuto la posición y el retraso de los trenes y los avisos de Cercanías, los limpia y los guarda en SQLite | `src/ccf/data/` |
+| **Detección** | Tres detectores explicables: retraso anómalo respecto a los trenes del mismo tipo (puntuación z robusta), retrasos en cadena en un corredor e incidencias que afectan a varias líneas | `src/ccf/analysis/` |
+| **RAG** | Protocolos troceados por apartados, búsqueda semántica con vectores (o BM25 sin modelo de vectores) y cita del documento y apartado | `src/ccf/rag/`, `docs/protocolos/` |
+| **Agentes** | Asistente de operaciones y analista de alertas, con 9 herramientas de solo lectura y guardrails | `src/ccf/agents/` |
+| **API** | FastAPI: datos, histórico, RAG, chat en streaming y métricas | `src/ccf/api/` |
+| **Panel** | HTML, CSS y JavaScript con MapLibre GL, servido por la propia API | `src/ccf/web/` |
+| **Monitorización** | Métricas del sistema, del modelo y del dato con Prometheus y Grafana | `monitoring/` |
+| **Despliegue** | Docker Compose en local, Render en Internet y GitHub Actions para la integración continua | `Dockerfile`, `docker-compose.yml`, `render.yaml`, `.github/` |
 
-```
-fuentes (APIs) ──► ingesta + limpieza ──► SQLite ──► API (FastAPI) ──► Panel web (MapLibre)
-                                            │            │  ▲
-                        protocolos ─► índice RAG ──► agentes ─► modelo de IA (Ollama)
-                                                         │
-                                                   /metrics ──► Prometheus ──► Grafana
-```
+### Agentes y herramientas
 
-## Requisitos
+El agente decide qué herramientas usar y combina sus resultados para responder. Todas son de solo
+lectura: consultan datos, pero no pueden cambiar nada.
 
-- [Ollama](https://ollama.com/download) con los modelos:
-  ```bash
-  ollama pull qwen3:4b      # o qwen3:8b, más lento
-  ollama pull nomic-embed-text
-  ```
-  (Se puede usar cualquier API compatible con OpenAI cambiando `CCF_LLM_*` en `.env`.)
-- **Opción A (recomendada):** Docker Desktop.
-- **Opción B:** Python 3.11 o superior.
+| Herramienta | Para qué sirve |
+|---|---|
+| `resumen_red` | Estado general: trenes, retrasos y retraso medio por tipo de servicio |
+| `listar_anomalias` | Situaciones anómalas detectadas ahora |
+| `buscar_tren` | Trenes por número, ciudad o estación, con su ubicación y próxima parada |
+| `incidencias_activas` | Avisos de Cercanías y de estaciones |
+| `evolucion_tren` | Si un tren recupera o pierde tiempo en las últimas 2 horas |
+| `comparar_retraso` | Si el retraso de un tren es normal respecto a su tipo y su corredor |
+| `trenes_cercanos` | Trenes a menos de 30 km, para distinguir un retraso aislado de uno propagado |
+| `estado_ciudad` | Situación de una ciudad o estación |
+| `buscar_protocolo` | Búsqueda en los protocolos de actuación (RAG) |
 
-## Puesta en marcha
+Las preguntas de datos más habituales se responden directamente con estas herramientas, sin esperar al
+modelo, y aparecen en el chat en menos de un segundo. Las preguntas que necesitan criterio, explicación o
+procedimientos pasan por el modelo de lenguaje.
 
-### Opción A: con Docker (un único comando)
+### Guardrails
+
+- **Entrada:** longitud máxima, detección de intentos de cambiar las instrucciones del agente y rechazo de
+  peticiones de acciones (detener trenes, enviar avisos…).
+- **Herramientas:** lista cerrada para cada agente, todas de solo lectura, y un máximo de pasos por pregunta.
+- **Salida:** se elimina el razonamiento interno del modelo y las recomendaciones citan siempre su fuente.
+- **Ámbito:** solo responde sobre la red ferroviaria, no inventa datos y deja la decisión final a una persona.
+- **Uso:** en la versión pública hay un límite de preguntas al modelo por visitante y por día.
+
+## Tecnologías
+
+| Tecnología | Uso | Por qué |
+|---|---|---|
+| Python 3.12 y FastAPI | Backend y API | Validación con pydantic, documentación automática y respuestas en streaming |
+| SQLite (modo WAL) | Histórico y última posición | Sin servidor aparte; la ingesta escribe mientras la API lee |
+| MapLibre GL y Natural Earth | Mapa | Código abierto y cartografía de dominio público, sin claves ni servicios externos |
+| Groq (`openai/gpt-oss-20b`) | Modelo del chat | Gratuito, rápido (1-2 s por respuesta) y compatible con la API de OpenAI |
+| Ollama (`nomic-embed-text`) | Vectores del RAG en local | Gratuito y privado: los documentos no salen del ordenador |
+| numpy | Índice vectorial | Con pocos documentos no hace falta una base de datos vectorial |
+| Prometheus y Grafana | Monitorización | Estándar de la industria e integración directa con Docker |
+| Docker, Render y GitHub Actions | Despliegue e integración continua | Arranque con un comando, publicación automática en cada push y pruebas en cada cambio |
+
+El cliente del modelo es compatible con la API de OpenAI. Cambiar de proveedor (Ollama en local, Groq,
+Gemini…) solo requiere tocar la configuración.
+
+## Ejecutarlo en local
+
+**Requisitos:** Docker Desktop, [Ollama](https://ollama.com/download) con el modelo de vectores
+(`ollama pull nomic-embed-text`) y una clave gratuita de [Groq](https://console.groq.com/keys).
+También funciona sin Groq usando un modelo local de Ollama, como `qwen3:4b`, aunque en un portátil sin
+GPU las respuestas son mucho más lentas.
 
 ```bash
-cp .env.example .env
+git clone https://github.com/sheeiladg/centro-control-ferroviario.git
+cd centro-control-ferroviario
+cp .env.example .env        # y escribe tu clave de Groq en CCF_LLM_API_KEY
 docker compose up --build
 ```
 
 - Panel: http://localhost:8000
 - Documentación de la API: http://localhost:8000/docs
-- Grafana: http://localhost:3000 (panel "Centro de control ferroviario")
+- Grafana: http://localhost:3000
 - Prometheus: http://localhost:9090
 
-### Opción B: en local
-
-```bash
-python -m venv .venv
-.venv\Scripts\activate            # Windows  (Linux/Mac: source .venv/bin/activate)
-pip install -e ".[api,dev]"
-cp .env.example .env
-
-python -m ccf.data.ingest --loop   # terminal 1: ingesta continua
-python -m ccf.rag.index            # una vez: crea el índice de protocolos
-uvicorn ccf.api.main:app           # terminal 2: API y panel en http://localhost:8000
-```
-
-Sin conexión a las APIs se pueden cargar datos **sintéticos** de demostración:
+Sin Docker: `pip install -e ".[api,dev]"`, después `python -m ccf.data.ingest --loop` en una terminal y
+`uvicorn ccf.api.main:app` en otra. Para probarlo sin conexión hay datos de demostración:
 `python scripts/datos_demo.py`.
 
-## Panel web
+## Publicación
 
-El panel es una página estática (`src/ccf/web/`) que consulta la API cada 30 segundos:
-
-- **Mapa:** mapa grande con la red ferroviaria y los trenes coloreados por retraso,
-  filtros por servicio, estado, tipo de tráfico y corredor o línea, tres indicadores con
-  su tendencia y una barra con el reparto de trenes por estado.
-- **Agente IA:** chat con el agente, preguntas sugeridas, estado del modelo, incidencias
-  que se pueden analizar con un clic, procedimientos citados en la última respuesta y
-  herramientas y límites del agente. Las respuestas sobre trenes traen un **minimapa** con el
-  tren resaltado, una **minigráfica** de su retraso y **botones de siguiente paso** (seguir el tren,
-  verlo en el mapa, ¿recupera tiempo?, ¿es normal su retraso?, trenes cercanos, protocolo).
-  El agente puede analizar la evolución de un tren (`evolucion_tren`), compararlo con los de su
-  tipo y corredor (`comparar_retraso`), ver si el retraso es aislado o de la zona
-  (`trenes_cercanos`) y resumir una ciudad (`estado_ciudad`).
-- **Analítica:** indicadores, trenes con mayor retraso (con seguimiento), incidencias y
-  avisos, evolución del retraso medio, puntualidad por tipo de servicio y estado del sistema.
-- **Procedimientos (RAG):** documentos de la base de conocimiento y búsqueda directa
-  que muestra los fragmentos que recuperaría el agente.
-- **Sistema:** métricas de la API y del modelo, uso de herramientas y últimas ingestas.
-
-MapLibre GL JS (licencia BSD-3) se incluye en `src/ccf/web/vendor/` para no depender
-de una CDN. El contorno de provincias procede del proyecto
-[click_that_hood](https://github.com/codeforgermany/click_that_hood), simplificado. La red ferroviaria del mapa son las vías de
-[Natural Earth](https://www.naturalearthdata.com) (dominio público) recortadas a España, solo orientativa.
-
-## Modelo en la nube (opción rápida)
-
-Si el modelo local es demasiado lento, el chat puede usar un proveedor compatible con OpenAI
-en la nube, por ejemplo la capa gratuita de [Groq](https://console.groq.com) con el modelo
-`openai/gpt-oss-20b`, que suele responder en pocos segundos. Basta con cambiar `CCF_LLM_*` en `.env`
-(ver `.env.example`). Los vectores del RAG siguen calculándose con Ollama en local
-(`CCF_EMBED_BASE_URL`), y con un modelo en la nube la API no lo precarga para no gastar cuota.
-Ten en cuenta que las preguntas del chat se envían a ese proveedor.
-
-## Publicar en Internet (enlace fijo y gratuito)
-
-El proyecto se puede publicar en [Render](https://render.com) con su plan gratuito, sin tarjeta.
-El fichero `render.yaml` ya lo describe todo: un solo contenedor con la API, el panel web y la
-ingesta de datos (`CCF_INGEST_IN_API=true`).
-
-1. Crea una cuenta en Render entrando con GitHub.
-2. *New* → *Blueprint* y elige este repositorio. Render lee `render.yaml`.
-3. Cuando lo pida, escribe la clave de Groq en `CCF_LLM_API_KEY`. Se guarda como secreto y nunca está en el repositorio.
-4. *Deploy Blueprint*. En unos minutos la web queda en `https://<nombre>.onrender.com`.
-
-Cada `git push` vuelve a publicar la web automáticamente.
+La demo está en [Render](https://render.com), en el plan gratuito. `render.yaml` describe el servicio:
+un solo contenedor con la API, el panel y la ingesta, y el modelo en Groq. La clave se guarda como
+secreto en Render y nunca está en el repositorio. Cada push a `main` vuelve a publicar la web.
 
 Diferencias con la versión local:
 
-- **Sin Ollama:** el chat usa Groq y el RAG busca por palabras clave con BM25 (`CCF_EMBED_MODEL=none`),
-  en vez de por vectores.
-- **Sin Prometheus ni Grafana:** las métricas siguen en `/metrics` y en la pestaña *Sistema*.
-- **El plan gratuito se duerme** tras 15 minutos sin visitas. La primera visita después tarda
-  alrededor de un minuto en despertarlo, y el histórico empieza de cero porque el disco no se conserva.
-- **Límite de preguntas a la IA:** como la web es pública, hay un máximo de 5 por visitante y minuto y de 300 al día
-  (`CCF_CHAT_PER_MINUTE`, `CCF_CHAT_PER_DAY`). Así no se agota la cuota gratuita de Groq. Las respuestas
-  directas con datos no cuentan.
+- La búsqueda en los protocolos usa BM25 (palabras clave), porque el plan gratuito no tiene memoria
+  suficiente para un modelo de vectores.
+- No incluye Grafana. Las métricas están en la pestaña *Sistema* y en `/metrics`.
+- El histórico empieza de cero cada vez que el servidor se reinicia.
 
-## Rendimiento con modelos locales (CPU)
-
-En un portátil sin GPU compatible el modelo corre en el procesador, así que cada
-llamada cuesta varios segundos. Medidas aplicadas:
-
-- **Sin razonamiento interno:** `CCF_LLM_REASONING_EFFORT=none` desactiva el modo
-  "thinking" de qwen3, que genera cientos de tokens antes de responder.
-- **Respuestas acotadas:** `CCF_LLM_MAX_TOKENS=500`.
-- **Menos llamadas por pregunta:** el asistente recibe ya un resumen del estado de
-  la red, de modo que las preguntas generales se responden en una sola llamada.
-- **Resultados de herramientas recortados:** menos texto que el modelo tiene que leer.
-- **Modelo precargado y siempre en memoria:** al arrancar, la API hace una llamada mínima
-  al modelo para que Ollama lo cargue, y repite ese "ping" cada 4 minutos
-  (`CCF_LLM_KEEPALIVE_S=240`) porque Ollama lo descarga tras 5 minutos sin uso. El punto
-  junto a "Agente de Operaciones" parpadea en ámbar mientras el modelo se carga y se pone verde
-  cuando está listo.
-- **Margen para la primera respuesta:** `CCF_LLM_TIMEOUT_S=300`. Si se supera, el panel
-  explica la causa en lugar de mostrar el nombre técnico del error.
-- **Respuestas directas:** las preguntas de datos habituales (incidencias, trenes de una
-  ciudad o con un número, trenes con más retraso, estado de la red) se responden al momento
-  con las mismas herramientas de solo lectura, sin llamar al modelo (`CCF_FAST_ANSWERS=true`).
-  Las preguntas sobre protocolos o que piden criterio siguen pasando por el agente.
-- **Instrucciones fijas al principio:** el texto que cambia (estado de la red, fragmentos de
-  protocolo) va junto a la pregunta, y el arranque precarga las instrucciones y herramientas.
-  Así Ollama reutiliza lo ya procesado y solo lee lo nuevo.
-- **Menos contexto:** 3 anomalías y fragmentos de protocolo solo si la pregunta los necesita.
-- **Modelo más pequeño:** `CCF_LLM_MODEL=qwen3:4b` (por defecto en `.env.example`), unas dos
-  veces más rápido que `qwen3:8b`.
-
-La latencia de cada llamada al modelo se ve en la pestaña *Sistema* y en Grafana.
-
-## Pruebas
+## Pruebas y calidad
 
 ```bash
-pytest          # pruebas (no necesitan internet ni modelo de IA)
+pytest          # 53 pruebas: limpieza de datos, anomalías, RAG, agentes, guardrails y API
 ruff check .    # estilo
 ```
 
-Las pruebas usan datos de ejemplo con el formato real de las APIs y un modelo de
-IA simulado, para que sean rápidas y reproducibles.
+Las pruebas no necesitan Internet ni un modelo real: usan datos de ejemplo con el formato de las APIs y
+un modelo simulado. GitHub Actions las ejecuta en cada push y construye la imagen Docker.
 
-## Configuración y secretos
+## Configuración
 
-Toda la configuración se lee de variables de entorno con prefijo `CCF_`
-(ver `.env.example`). El fichero `.env` está en `.gitignore` y nunca se sube.
+Toda la configuración se lee de variables de entorno con prefijo `CCF_` (ver `.env.example`): fuentes de
+datos, umbral de retraso, proveedor y modelo de IA, límites de uso, etc. El fichero `.env` con las claves
+está en `.gitignore`.
 
-## Guardrails de los agentes
-
-- **Entrada:** longitud máxima, detección de intentos de cambiar las instrucciones
-  y rechazo de peticiones de acciones (detener trenes, enviar avisos...).
-- **Herramientas:** lista blanca por agente, todas de solo lectura, máximo de pasos.
-- **Salida:** se elimina el razonamiento interno y se garantiza la cita de fuentes.
-- **Instrucciones:** solo temas ferroviarios, no inventar datos, decisión final humana.
-
-## Fuentes de datos y atribución
+## Fuentes y atribución
 
 - Posición y retraso de los trenes: datos de **Renfe** y **ADIF** obtenidos a través de
   [RadarDeTrenes](https://radardetrenes.com) (proyecto independiente, no oficial).
-- Incidencias y avisos de Cercanías: [Renfe Data](https://data.renfe.com/dataset/incidencias-avisos),
-  licencia CC BY 4.0.
-- Mapa base: países de [Natural Earth](https://www.naturalearthdata.com/) (dominio público) y
-  provincias de España (click_that_hood), servidos por la propia API: no depende de servicios externos.
-- Los documentos de `docs/protocolos/01-03` son ejemplos redactados para este
-  proyecto, no normativa oficial.
+- Avisos de Cercanías: [Renfe Data](https://data.renfe.com/dataset/incidencias-avisos), licencia CC BY 4.0.
+- Cartografía: [Natural Earth](https://www.naturalearthdata.com) (dominio público) y contorno de provincias
+  de [click_that_hood](https://github.com/codeforgermany/click_that_hood). Visor:
+  [MapLibre GL JS](https://maplibre.org) (BSD-3).
+- Los protocolos de `docs/protocolos/` son **ejemplos redactados para este proyecto**, no normativa oficial.
+
+Este proyecto no tiene relación con Renfe ni con ADIF.

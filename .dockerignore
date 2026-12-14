@@ -4,3 +4,4 @@ data
 .git
 .pytest_cache
 **/__pycache__
+docs/capturas
