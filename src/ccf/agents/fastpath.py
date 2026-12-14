@@ -24,6 +24,10 @@ INCIDENT_WORDS = {"incidencia", "incidencias", "aviso", "avisos", "alerta", "ale
 DELAY_WORDS = {"retraso", "retrasos", "retrasado", "retrasados", "retrasada", "retrasadas", "demora", "demoras"}
 STATUS_WORDS = {"estado", "resumen", "situacion"}
 # «¿Dónde está el tren 04151?», «¿a qué altura va?»
+TREND_WORDS = {"recuperando", "recupera", "recuperar", "perdiendo", "pierde", "evolucion", "evoluciona", "tendencia",
+               "empeorando", "empeora", "mejorando", "aumentando", "aumenta", "bajando", "subiendo"}
+NORMAL_WORDS = {"normal", "habitual", "comparado", "compara", "comparar", "comparacion", "anormal", "raro", "anomalo"}
+NEAR_WORDS = {"cerca", "cercanos", "cercano", "cercanas", "alrededor", "vecinos", "rodean"}
 LOCATION_TRIGGERS = {"donde", "altura", "ubicacion", "ubicado", "situado", "localiza", "localizacion", "posicion"}
 TRAIN_WORDS = {"tren", "trenes", "circulacion", "circulan", "circulando", "numero"}
 # Si aparece alguna de estas, la pregunta pide criterio o procedimientos: mejor el modelo de IA.
@@ -61,6 +65,13 @@ def quick_answer(tools: NetworkTools, question: str, history: list[dict] | None 
     wset = set(words)
     if not words or wset & LLM_WORDS or len(words) > 25:
         return None
+    # Preguntas sobre un tren concreto (el número va en la pregunta o salió antes en la conversación)
+    if wset & TREND_WORDS:
+        return _about_train(tools, words, history or [], _trend)
+    if wset & NORMAL_WORDS:
+        return _about_train(tools, words, history or [], _compare)
+    if wset & NEAR_WORDS:
+        return _about_train(tools, words, history or [], _nearby)
     if wset & LOCATION_TRIGGERS:
         return _location(tools, words, history or [])
     content = [w for w in words if w not in FILLER and w not in INCIDENT_WORDS | DELAY_WORDS | STATUS_WORDS | TRAIN_WORDS]
@@ -71,6 +82,10 @@ def quick_answer(tools: NetworkTools, question: str, history: list[dict] | None 
         return _most_delayed(tools)
     if not content and (wset & STATUS_WORDS or wset & TRAIN_WORDS or "red" in wset):
         return _status(tools)
+    # «¿Cómo está Valencia?», «situación en Sevilla»
+    if content and not any(w.isdigit() for w in content) and wset & (STATUS_WORDS | {"como"}) \
+            and not wset & (TRAIN_WORDS | INCIDENT_WORDS | DELAY_WORDS):
+        return _city(tools, " ".join(content))
     if content and (wset & TRAIN_WORDS or any(w.isdigit() for w in content)) and not wset & INCIDENT_WORDS:
         return _trains(tools, " ".join(content), only_delayed=bool(wset & DELAY_WORDS))
     return None
@@ -123,6 +138,95 @@ def _incidents(tools: NetworkTools) -> tuple[str, list[str]]:
                  "la IA lo explicará y propondrá acciones según los protocolos.")
     lines.append("Datos: RadarDeTrenes (Renfe y ADIF) y Renfe Data (CC BY 4.0).")
     return "\n".join(lines), ["listar_anomalias", "incidencias_activas"]
+
+
+def _train_code(words: list[str], history: list[dict]) -> str | None:
+    """Número de tren de la pregunta o, si no lo hay, el último nombrado en la conversación."""
+    codes = [w for w in words if w.isdigit() and len(w) >= 3]
+    if codes:
+        return codes[0]
+    for turn in reversed(history[-4:]):
+        found = re.findall(r"\b\d{4,5}\b", turn.get("content", ""))
+        if found:
+            return found[0]
+    return None
+
+
+CHIP_OF = {"_trend": "¿Recupera tiempo?", "_compare": "¿Es normal su retraso?", "_nearby": "Trenes cercanos"}
+
+
+def _about_train(tools: NetworkTools, words: list[str], history: list[dict], fn) -> tuple[str, list[str]] | None:
+    code = _train_code(words, history)
+    if not code or not tools._find(code):
+        return None
+    result = fn(tools, code)
+    # no proponer como siguiente paso la pregunta que se acaba de responder
+    tools.suggested = [a for a in tools.suggested if a["texto"] != CHIP_OF.get(fn.__name__)]
+    return result
+
+
+def _trend(tools: NetworkTools, code: str) -> tuple[str, list[str]]:
+    r = tools.evolucion_tren(code)
+    if "nota" in r:
+        text = f"{r['tren']} lleva ahora {r['retraso_actual_min']} min de retraso. {r['nota']}"
+    else:
+        verb = {"perdiendo tiempo": "va perdiendo tiempo", "recuperando tiempo": "está recuperando tiempo",
+                "estable": "mantiene un retraso estable"}[r["tendencia"]]
+        text = (f"El {r['tren']} ({r['recorrido']}) {verb}: hace {r['minutos_observados']} min llevaba "
+                f"{r['retraso_inicial_min']} min de retraso y ahora lleva {r['retraso_actual_min']} min "
+                f"({'+' if r['cambio_min'] >= 0 else ''}{r['cambio_min']} min). El máximo en este tiempo ha sido "
+                f"{r['maximo_min']} min.")
+    return text + "\nDatos: RadarDeTrenes (Renfe y ADIF).", ["evolucion_tren"]
+
+
+def _compare(tools: NetworkTools, code: str) -> tuple[str, list[str]]:
+    r = tools.comparar_retraso(code)
+    parts = [f"El {r['tren']} lleva {r['retraso_min']} min de retraso."]
+    if "valoracion" in r:
+        head = (f"Comparado con los otros {r['trenes_mismo_tipo']} {r['producto']} en circulación "
+                f"(mediana {r['mediana_mismo_tipo_min']:g} min), ")
+        if r["valoracion"] == "habitual":
+            extra = (f" Ojo: los {r['producto']} van en general con bastante retraso ahora mismo."
+                     if r["mediana_mismo_tipo_min"] >= 10 else "")
+            parts.append(head + "su retraso está dentro de lo habitual." + extra)
+        else:
+            parts.append(head + f"su retraso es {r['valoracion']}: va peor que el {r['porcentaje_que_va_mejor']} % de ellos.")
+    else:
+        parts.append(f"Hay muy pocos {r['producto']} en circulación para compararlo.")
+    if "corredor" in r and r["trenes_corredor"] != r.get("trenes_mismo_tipo"):
+        med = r["mediana_corredor_min"]
+        hint = " Todo el corredor va con retraso: puede ser un problema de la línea, no del tren." if med >= 10 else ""
+        parts.append(f"En su corredor ({r['corredor']}), los otros {r['trenes_corredor']} trenes van con una "
+                     f"mediana de {med:g} min.{hint}")
+    return " ".join(parts) + "\nDatos: RadarDeTrenes (Renfe y ADIF).", ["comparar_retraso"]
+
+
+def _nearby(tools: NetworkTools, code: str) -> tuple[str, list[str]]:
+    r = tools.trenes_cercanos(code)
+    lines = [f"Alrededor del {r['tren']} (+{r['retraso_min']} min), en un radio de {r['radio_km']:g} km, hay "
+             f"{_n(r['trenes_cerca'], 'tren', 'trenes')}"
+             + (f", {r['con_retraso']} con 5 min o más de retraso (media de la zona: {r['retraso_medio_zona_min']} min)."
+                if r["trenes_cerca"] else ".")]
+    lines += [f"- {c['tren']}: a {c['distancia_km']} km, {_status_label(c['retraso_min'])}" for c in r["cercanos"]]
+    lines.append(f"Conclusión: {r['valoracion']}.")
+    lines.append("Datos: RadarDeTrenes (Renfe y ADIF).")
+    return "\n".join(lines), ["trenes_cercanos"]
+
+
+def _city(tools: NetworkTools, city: str) -> tuple[str, list[str]] | None:
+    r = tools.estado_ciudad(city)
+    if "error" in r:
+        return None
+    lines = [f"En {city.title()} hay ahora {_n(r['trenes'], 'tren', 'trenes')} que salen, llegan o paran allí"
+             + (f": {r['con_retraso']} con 5 min o más de retraso (retraso medio {r['retraso_medio_min']} min)." if r["trenes"] else ".")]
+    if r["mas_retrasados"]:
+        lines.append("Los que más retraso llevan:")
+        lines += [f"- {x['tren']}: {x['recorrido']} (+{x['retraso_min']} min)" for x in r["mas_retrasados"]]
+    if r["total_avisos"]:
+        lines.append(f"Avisos de Cercanías en la zona: {r['total_avisos']}.")
+        lines += [f"- {a}" for a in r["avisos_cercanias"]]
+    lines.append("Datos: RadarDeTrenes (Renfe y ADIF) y Renfe Data (CC BY 4.0).")
+    return "\n".join(lines), ["estado_ciudad"]
 
 
 def _location(tools: NetworkTools, words: list[str], history: list[dict]) -> tuple[str, list[str]] | None:

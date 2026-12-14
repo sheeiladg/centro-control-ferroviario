@@ -88,6 +88,8 @@ class AgentResult:
     blocked: bool = False
     direct: bool = False  # True = respondida con las herramientas, sin el modelo de IA
     ubicaciones: list[dict] = field(default_factory=list)  # trenes para el minimapa del chat
+    serie: dict | None = None                             # evolución del retraso (minigráfica del chat)
+    acciones: list[dict] = field(default_factory=list)     # botones de «siguiente paso»
 
 
 class Agent:
@@ -97,6 +99,10 @@ class Agent:
         self.max_steps = s.agent_max_steps
         registry = tools.registry()
         self.registry = {k: v for k, v in registry.items() if allowed_tools is None or k in allowed_tools}
+
+    def tools_extras(self) -> dict:
+        """Lo que las herramientas dejaron para el panel: minimapa, minigráfica y botones."""
+        return {"ubicaciones": list(self.tools.located), "serie": self.tools.series, "acciones": list(self.tools.suggested)}
 
     def run(self, question: str, history: list[dict] | None = None, context: str = "") -> AgentResult:
         """Ejecuta el agente y devuelve la respuesta completa."""
@@ -139,7 +145,7 @@ class Agent:
             calls = getattr(msg, "tool_calls", None) or []
             if not calls:
                 answer = clean_output(msg.content, self.tools.cited)
-                yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited), ubicaciones=list(self.tools.located))}
+                yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited), **self.tools_extras())}
                 return
             yield {"type": "reset"}  # lo que se haya escrito era un paso intermedio, no la respuesta
             messages.append({"role": "assistant", "content": msg.content or "",
@@ -170,7 +176,7 @@ class Agent:
             answer = clean_output(msg.content, self.tools.cited)
         else:
             answer = "He alcanzado el límite de pasos sin una respuesta clara. Reformula la pregunta, por favor."
-        yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited), ubicaciones=list(self.tools.located))}
+        yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited), **self.tools_extras())}
 
     def _chat(self, messages: list[dict], schemas: list[dict], force_answer: bool = False) -> Iterator[tuple[str, object]]:
         """Usa streaming si el modelo lo ofrece; si no (p. ej. el modelo simulado de las pruebas), una llamada normal."""
@@ -212,7 +218,8 @@ def fast_result(tools: NetworkTools, question: str, history: list[dict] | None =
     answer, used = found
     for name in used:
         metrics.AGENT_TOOL_CALLS.labels(name).inc()
-    return AgentResult(answer, used, [], direct=True, ubicaciones=list(tools.located))
+    return AgentResult(answer, used, [], direct=True, ubicaciones=list(tools.located), serie=tools.series,
+                       acciones=list(tools.suggested))
 
 
 def network_assistant(llm: LLM, tools: NetworkTools) -> Agent:
@@ -221,7 +228,8 @@ def network_assistant(llm: LLM, tools: NetworkTools) -> Agent:
 
 def alert_analyst(llm: LLM, tools: NetworkTools) -> Agent:
     return Agent(llm, tools, ANALYST_PROMPT,
-                 allowed_tools=["buscar_protocolo", "buscar_tren", "incidencias_activas"])
+                 allowed_tools=["buscar_protocolo", "buscar_tren", "incidencias_activas", "trenes_cercanos",
+                                "evolucion_tren", "comparar_retraso"])
 
 
 def anomaly_question(anomaly: Anomaly) -> str:

@@ -178,6 +178,12 @@ class Storage:
                       delay_min=r["delay_min"], speed_kmh=r["speed_kmh"],
                       observed_at=_aware(r["observed_at"])) for r in rows]
 
+    def train_track(self, train_id: str, since: datetime) -> list[sqlite3.Row]:
+        """Recorrido de un tren: sus observaciones desde `since`, de la más antigua a la más reciente."""
+        return self._query(
+            "SELECT observed_at, delay_min, latitude, longitude FROM train_obs "
+            "WHERE train_id = ? AND observed_at >= ? ORDER BY observed_at", (train_id, since.isoformat()))
+
     def delay_history(self, since: datetime) -> list[sqlite3.Row]:
         return self._query(
             "SELECT train_id, product, corridor, delay_min, observed_at FROM train_obs WHERE observed_at >= ?",

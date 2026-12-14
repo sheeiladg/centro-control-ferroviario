@@ -245,3 +245,41 @@ def test_cliente_en_la_nube_separa_vectores_y_no_se_precarga(monkeypatch):
         assert "11434" in str(llm.embed_client.base_url)
     finally:
         config.get_settings.cache_clear()
+
+
+# ---- análisis de un tren y de una ciudad ---------------------------------------
+def _insight_tools():
+    from datetime import timedelta
+    st = Storage(":memory:")
+    for k, delay in ((60, 4), (30, 9), (0, 16)):  # el tren 00733 va perdiendo tiempo
+        when = NOW - timedelta(minutes=k)
+        trains = [Train(id="t1", train_code="00733", type="long_distance", latitude=41.70, longitude=-4.80,
+                        delay_min=delay, product="Alvia", corridor="Madrid-Galicia", origin="Madrid",
+                        destination="Gijón", next_station="León", observed_at=when)]
+        trains += [Train(id=f"p{i}", train_code=f"0{i}100", type="long_distance", latitude=41.70 + i * .05,
+                         longitude=-4.75, delay_min=i, product="Alvia", corridor="Madrid-Galicia",
+                         origin="Madrid", destination="Valladolid", observed_at=when) for i in range(1, 6)]
+        st.save_snapshot(FleetSnapshot(updated_at=when, trains=trains))
+    return NetworkTools(st, KnowledgeBase([]), 15)
+
+
+def test_evolucion_comparacion_y_cercanos():
+    from ccf.agents.agent import fast_result
+    tools = _insight_tools()
+    r = fast_result(tools, "¿El tren 00733 está recuperando o perdiendo tiempo?")
+    assert "perdiendo tiempo" in r.answer and r.serie and len(r.serie["puntos"]) == 3
+    assert not any(a["texto"] == "¿Recupera tiempo?" for a in r.acciones)  # no repite la pregunta respondida
+    r = fast_result(tools, "¿Es normal el retraso del tren 00733?")
+    assert "anómalo" in r.answer or "peor de lo habitual" in r.answer
+    r = fast_result(tools, "¿Qué trenes tiene cerca el tren 00733?")
+    assert "5 trenes" in r.answer and len(r.ubicaciones) == 6
+    assert sum(u["principal"] for u in r.ubicaciones) == 1
+
+
+def test_estado_de_una_ciudad_y_botones():
+    from ccf.agents.agent import fast_result
+    tools = _insight_tools()
+    r = fast_result(tools, "¿Cómo está Valladolid?")
+    assert r and "5 trenes" in r.answer and r.acciones
+    r = fast_result(tools, "Tren 00733")
+    assert {a["texto"] for a in r.acciones} >= {"★ Seguir", "Ver en el mapa", "¿Es normal su retraso?"}

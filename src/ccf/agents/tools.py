@@ -7,10 +7,10 @@ para saber cuándo y cómo usarla.
 """
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
-from statistics import mean
+from statistics import mean, median
 
-from ccf.agents.geo import describe
-from ccf.analysis.anomalies import detect_all
+from ccf.agents.geo import describe, distance_km
+from ccf.analysis.anomalies import detect_all, robust_z
 from ccf.data.storage import Storage
 from ccf.rag.index import KnowledgeBase
 
@@ -35,7 +35,9 @@ def _schema(name: str, description: str, properties: dict | None = None, require
 class NetworkTools:
     def __init__(self, storage: Storage, kb: KnowledgeBase, delay_threshold: int) -> None:
         self.storage, self.kb, self.threshold = storage, kb, delay_threshold
-        self.located: list[dict] = []  # trenes localizados en la última búsqueda (para el minimapa del chat)
+        self.located: list[dict] = []    # trenes para el minimapa del chat
+        self.series: dict | None = None  # evolución del retraso de un tren (minigráfica del chat)
+        self.suggested: list[dict] = []  # botones de «siguiente paso» bajo la respuesta
         self.cited: list[str] = []  # fuentes consultadas en la conversación actual
 
     # ---- implementaciones -------------------------------------------------
@@ -88,10 +90,107 @@ class NetworkTools:
     def _service_alerts(self):
         return self.storage.active_service_alerts(datetime.now(timezone.utc) - timedelta(minutes=30))
 
-    def locate(self, trains: list) -> None:
-        """Guarda la posición de 1 a 3 trenes para que el chat muestre un minimapa."""
-        self.located = [{"codigo": t.train_code, "producto": t.product, "lat": t.latitude, "lon": t.longitude,
-                         "retraso_min": t.delay_min} for t in trains[:3]] if 0 < len(trains) <= 3 else []
+    def locate(self, trains: list, principal: set[str] | None = None, max_n: int = 3) -> None:
+        """Guarda la posición de los trenes para el minimapa del chat. Los «principales» se resaltan.
+        Con un solo tren principal, propone también los botones de siguiente paso."""
+        if not 0 < len(trains) <= max_n:
+            self.located = []
+            return
+        principal = principal if principal is not None else {t.id for t in trains}
+        self.located = [{"id": t.id, "codigo": t.train_code, "producto": t.product, "lat": t.latitude,
+                         "lon": t.longitude, "retraso_min": t.delay_min, "principal": t.id in principal}
+                        for t in trains]
+        main = [t for t in trains if t.id in principal]
+        if len(main) == 1:
+            self.suggested = train_actions(main[0])
+
+    # ---- análisis de un tren y de una ciudad ---------------------------------
+    def _find(self, codigo: str):
+        code = "".join(ch for ch in str(codigo) if ch.isdigit()).lstrip("0")
+        return next((t for t in self.storage.latest_trains() if t.train_code.lstrip("0") == code and code), None)
+
+    def evolucion_tren(self, codigo: str) -> dict:
+        t = self._find(codigo)
+        if t is None:
+            return {"error": f"No encuentro el tren {codigo} en circulación."}
+        rows = self.storage.train_track(t.id, datetime.now(timezone.utc) - timedelta(hours=2))
+        pts = [(r["observed_at"], r["delay_min"]) for r in rows]
+        self.locate([t])
+        if len(pts) < 2:
+            return {"tren": f"{t.product} {t.train_code}", "retraso_actual_min": t.delay_min,
+                    "nota": "Solo hay una observación de este tren: todavía no se puede ver su evolución."}
+        first, last = pts[0], pts[-1]
+        minutes = max(1, round((datetime.fromisoformat(last[0]) - datetime.fromisoformat(first[0])).total_seconds() / 60))
+        change = last[1] - first[1]
+        trend = "perdiendo tiempo" if change >= 3 else "recuperando tiempo" if change <= -3 else "estable"
+        self.series = {"codigo": t.train_code, "producto": t.product, "puntos": pts[-60:]}
+        return {"tren": f"{t.product} {t.train_code}", "recorrido": f"{t.origin} → {t.destination}",
+                "minutos_observados": minutes, "retraso_inicial_min": first[1], "retraso_actual_min": last[1],
+                "cambio_min": change, "maximo_min": max(d for _, d in pts), "tendencia": trend}
+
+    def comparar_retraso(self, codigo: str) -> dict:
+        t = self._find(codigo)
+        if t is None:
+            return {"error": f"No encuentro el tren {codigo} en circulación."}
+        trains = self.storage.latest_trains()
+        peers = [x.delay_min for x in trains if x.product == t.product and x.id != t.id]
+        self.locate([t])
+        out = {"tren": f"{t.product} {t.train_code}", "retraso_min": t.delay_min, "producto": t.product}
+        if len(peers) >= 3:
+            z = robust_z(t.delay_min, peers)
+            out.update(trenes_mismo_tipo=len(peers), mediana_mismo_tipo_min=median(peers),
+                       porcentaje_que_va_mejor=round(100 * sum(p < t.delay_min for p in peers) / len(peers)),
+                       valoracion="habitual" if z < 1.5 else "algo peor de lo habitual" if z < 3.5 else "anómalo")
+        corr = t.corridor or t.line
+        same = [x.delay_min for x in trains if (x.corridor or x.line) == corr and x.id != t.id] if corr else []
+        if len(same) >= 3:
+            out.update(corredor=corr, trenes_corredor=len(same), mediana_corredor_min=median(same))
+        return out
+
+    def trenes_cercanos(self, codigo: str, radio_km: float = 30) -> dict:
+        t = self._find(codigo)
+        if t is None:
+            return {"error": f"No encuentro el tren {codigo} en circulación."}
+        near = sorted(((distance_km(t.latitude, t.longitude, x.latitude, x.longitude), x)
+                       for x in self.storage.latest_trains() if x.id != t.id), key=lambda p: p[0])
+        near = [(d, x) for d, x in near if d <= radio_km]
+        delayed = [x for _, x in near if x.delay_min >= 5]
+        self.locate([t] + [x for _, x in near[:14]], principal={t.id}, max_n=15)
+        if not near:
+            verdict = "no hay otros trenes cerca: no se puede saber si el retraso es de la zona"
+        elif t.delay_min >= 5 and len(delayed) >= max(2, len(near) // 2):
+            verdict = "la mayoría de trenes de la zona van con retraso: parece un retraso propagado (posible incidencia en la vía)"
+        elif t.delay_min >= 5:
+            verdict = "los trenes de alrededor van casi todos bien: parece un retraso aislado de este tren"
+        else:
+            verdict = "este tren va en hora"
+        return {"tren": f"{t.product} {t.train_code}", "retraso_min": t.delay_min, "radio_km": radio_km,
+                "trenes_cerca": len(near), "con_retraso": len(delayed),
+                "retraso_medio_zona_min": round(mean(x.delay_min for _, x in near), 1) if near else None,
+                "valoracion": verdict,
+                "cercanos": [{"tren": f"{x.product} {x.train_code}", "distancia_km": round(d), "retraso_min": x.delay_min}
+                             for d, x in near[:6]]}
+
+    def estado_ciudad(self, ciudad: str) -> dict:
+        q_words = [w for w in _words(ciudad[:60]) if w not in STOPWORDS and len(w) >= 3]
+        if not q_words:
+            return {"error": "Indica una ciudad o estación."}
+        hits = []
+        for t in self.storage.latest_trains():
+            fields = _words(" ".join(filter(None, [t.origin, t.destination, t.next_station])))
+            if all(any(f.startswith(w) for f in fields) for w in q_words):
+                hits.append(t)
+        avisos = [a for a in self._service_alerts() if any(w in _words(a.nucleo) for w in q_words)]
+        if not hits and not avisos:
+            return {"error": f"No hay trenes ni avisos relacionados con «{ciudad}»."}
+        delayed = sorted((t for t in hits if t.delay_min >= 5), key=lambda t: -t.delay_min)
+        self.locate(hits[:40], principal=set(), max_n=40)
+        self.suggested = city_actions(ciudad)
+        return {"ciudad": ciudad, "trenes": len(hits), "con_retraso": len(delayed),
+                "retraso_medio_min": round(mean(t.delay_min for t in hits), 1) if hits else None,
+                "mas_retrasados": [{"tren": f"{t.product} {t.train_code}", "recorrido": f"{t.origin} → {t.destination}",
+                                    "retraso_min": t.delay_min} for t in delayed[:4]],
+                "avisos_cercanias": [a.text[:160] for a in avisos[:3]], "total_avisos": len(avisos)}
 
     def incidencias_activas(self, nucleo: str = "") -> dict:
         avisos = [a for a in self._service_alerts() if nucleo.lower() in a.nucleo.lower()]
@@ -121,6 +220,33 @@ class NetworkTools:
                                     {"texto": {"type": "string", "description": "Número de tren, ciudad o estación"}}, ["texto"]), self.buscar_tren),
             "incidencias_activas": (_schema("incidencias_activas", "Avisos e incidencias activos de Cercanías y estaciones. Opcionalmente filtra por núcleo (Madrid, Valencia...).",
                                             {"nucleo": {"type": "string", "description": "Núcleo de Cercanías, opcional"}}), self.incidencias_activas),
+            "evolucion_tren": (_schema("evolucion_tren", "Cómo ha cambiado el retraso de un tren en las últimas 2 horas: si recupera o pierde tiempo.",
+                                       {"codigo": {"type": "string", "description": "Número del tren"}}, ["codigo"]), self.evolucion_tren),
+            "comparar_retraso": (_schema("comparar_retraso", "Compara el retraso de un tren con los de su mismo tipo y su corredor: dice si es normal o anómalo.",
+                                         {"codigo": {"type": "string", "description": "Número del tren"}}, ["codigo"]), self.comparar_retraso),
+            "trenes_cercanos": (_schema("trenes_cercanos", "Trenes a menos de 30 km de uno dado y si van con retraso: sirve para saber si un retraso es aislado o propagado.",
+                                        {"codigo": {"type": "string", "description": "Número del tren"}}, ["codigo"]), self.trenes_cercanos),
+            "estado_ciudad": (_schema("estado_ciudad", "Situación de una ciudad o estación: trenes que salen, llegan o paran allí, retrasos y avisos de Cercanías.",
+                                      {"ciudad": {"type": "string", "description": "Ciudad o estación"}}, ["ciudad"]), self.estado_ciudad),
             "buscar_protocolo": (_schema("buscar_protocolo", "Busca en los manuales y protocolos de actuación. Úsala siempre que haya que recomendar qué hacer.",
                                          {"consulta": {"type": "string", "description": "Qué buscar"}}, ["consulta"]), self.buscar_protocolo),
         }
+
+
+# ---- botones de «siguiente paso» del chat ------------------------------------
+def train_actions(t) -> list[dict]:
+    code = t.train_code
+    acts = [{"texto": "★ Seguir", "seguir": t.id}, {"texto": "Ver en el mapa", "mapa": [t.longitude, t.latitude]},
+            {"texto": "¿Recupera tiempo?", "pregunta": f"¿El tren {code} está recuperando o perdiendo tiempo?"},
+            {"texto": "¿Es normal su retraso?", "pregunta": f"¿Es normal el retraso del tren {code}?"},
+            {"texto": "Trenes cercanos", "pregunta": f"¿Qué trenes tiene cerca el tren {code}?"}]
+    if t.delay_min >= 5:
+        acts.append({"texto": "¿Qué dice el protocolo?",
+                     "pregunta": f"¿Qué dice el protocolo para un tren con {t.delay_min} minutos de retraso?"})
+    return acts
+
+
+def city_actions(city: str) -> list[dict]:
+    return [{"texto": "Trenes con retraso", "pregunta": f"Trenes con retraso en {city}"},
+            {"texto": "Todos los trenes", "pregunta": f"Trenes de {city}"},
+            {"texto": "Avisos de la zona", "pregunta": f"¿Qué avisos de Cercanías hay en {city}? Explícame si afectan al servicio."}]

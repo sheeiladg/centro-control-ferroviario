@@ -518,7 +518,11 @@ async function runAgent(path, body, q) {
   // El chat muestra texto plano: quitamos las marcas de negrita de Markdown que a veces añade el modelo
   const plain = res.answer.replace(/\n*Fuentes: .*$/s, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#+\s*/gm, "");
   const msg = addMsg("bot", plain, res.sources, tools, res.elapsed);
-  if (res.ubicaciones?.length) miniMap(msg.querySelector(".bubble"), res.ubicaciones);
+  const bubble = msg.querySelector(".bubble");
+  if (res.serie?.puntos?.length > 1 || res.ubicaciones?.length) msg.classList.add("wide");
+  if (res.serie?.puntos?.length > 1) delayChart(bubble, res.serie);
+  if (res.ubicaciones?.length) miniMap(bubble, res.ubicaciones);
+  if (res.acciones?.length) nextSteps(msg, res.acciones);
   renderLastSources(res.sources || []);
   if (q) state.chat.push({ role: "user", content: q }, { role: "assistant", content: res.answer });
 }
@@ -528,19 +532,31 @@ function miniMap(bubble, trains) {
   const box = document.createElement("div");
   box.className = "minimap";
   bubble.insertBefore(box, bubble.querySelector(".tools") || null);
+  // el bocadillo cambia de tamaño al añadir los botones: el mapa se reajusta solo
+  new ResizeObserver(() => mm.resize()).observe(box);
   const mm = new maplibregl.Map({ container: box, style: baseStyle(), interactive: false, attributionControl: false,
-    center: [trains[0].lon, trains[0].lat], zoom: 6.6 });
-  trains.forEach((t) => {
+    center: [trains.find((t) => t.principal !== false)?.lon ?? trains[0].lon, trains.find((t) => t.principal !== false)?.lat ?? trains[0].lat], zoom: 6.6 });
+  // Los trenes principales se resaltan con un punto que late y su nombre; el resto, puntos pequeños
+  const main = trains.filter((t) => t.principal !== false);
+  [...trains].sort((a, b) => (a.principal === false ? -1 : 1) - (b.principal === false ? -1 : 1)).forEach((t) => {
     const el = document.createElement("div");
-    el.className = "mm-pin";
-    el.style.setProperty("--c", COLORS[level(t.retraso_min)]);
-    el.innerHTML = `<span class="mm-dot"></span><span class="mm-lbl">${esc(t.producto)} ${esc(t.codigo)}</span>`;
-    new maplibregl.Marker({ element: el, anchor: "left", offset: [-9, 0] }).setLngLat([t.lon, t.lat]).addTo(mm);
+    const c = COLORS[level(t.retraso_min)];
+    el.style.setProperty("--c", c);
+    if (t.principal === false) {
+      el.className = "mm-small";
+      el.title = `${t.producto} ${t.codigo}: ${t.retraso_min < 5 ? "en hora" : "+" + t.retraso_min + " min"}`;
+      new maplibregl.Marker({ element: el }).setLngLat([t.lon, t.lat]).addTo(mm);
+    } else {
+      el.className = "mm-pin";
+      el.innerHTML = `<span class="mm-dot"></span><span class="mm-lbl">${esc(t.producto)} ${esc(t.codigo)}</span>`;
+      new maplibregl.Marker({ element: el, anchor: "left", offset: [-9, 0] }).setLngLat([t.lon, t.lat]).addTo(mm);
+    }
   });
+  const focus = main.length ? main : trains;
   if (trains.length > 1) {
     const b = new maplibregl.LngLatBounds();
     trains.forEach((t) => b.extend([t.lon, t.lat]));
-    mm.fitBounds(b, { padding: 50, maxZoom: 8, duration: 0 });
+    mm.fitBounds(b, { padding: 40, maxZoom: 9, duration: 0 });
   }
   // Ciudades de referencia, para situarse
   CITIES.forEach(([name, lon, lat]) => {
@@ -553,8 +569,56 @@ function miniMap(bubble, trains) {
   box.title = "Ver en el mapa grande";
   box.addEventListener("click", () => {
     showView("monitor");
-    map.flyTo({ center: [trains[0].lon, trains[0].lat], zoom: 9 });
+    map.flyTo({ center: [focus[0].lon, focus[0].lat], zoom: 9 });
   });
+}
+
+// Minigráfica de cómo ha cambiado el retraso de un tren
+function delayChart(bubble, serie) {
+  const pts = serie.puntos;
+  const box = document.createElement("div");
+  box.className = "mini-chart";
+  bubble.insertBefore(box, bubble.querySelector(".tools") || null);
+  const W = Math.max(260, box.clientWidth - 20), H = 120, L = 30, B = 18, T = 10, R = 10;
+  const t0 = new Date(pts[0][0]).getTime(), t1 = new Date(pts.at(-1)[0]).getTime() || t0 + 1;
+  const ys = pts.map((p) => p[1]);
+  const yMax = Math.max(5, Math.ceil(Math.max(...ys) / 5) * 5);
+  const x = (t) => L + ((new Date(t).getTime() - t0) / Math.max(1, t1 - t0)) * (W - L - R);
+  const y = (v) => T + (H - T - B) * (1 - v / yMax);
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
+  const last = pts.at(-1), c = COLORS[level(last[1])];
+  const grid = [0, yMax / 2, yMax].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#1f2740"/><text x="2" y="${y(v) + 3}">${fmt(v)}</text>`).join("");
+  const thr = state.threshold <= yMax ? `<line x1="${L}" x2="${W - R}" y1="${y(state.threshold)}" y2="${y(state.threshold)}" stroke="${COLORS.grave}" stroke-dasharray="4 4" opacity=".6"/>` : "";
+  box.innerHTML = `<div class="mc-title">Retraso del ${esc(serie.producto)} ${esc(serie.codigo)} (min)</div>
+    <svg class="chart" viewBox="0 0 ${W} ${H}">${grid}${thr}
+      <path d="${line}" stroke="${c}" stroke-width="2.2" fill="none"/>
+      <circle cx="${x(last[0])}" cy="${y(last[1])}" r="4" fill="${c}"/>
+      <text x="${L}" y="${H - 3}">${hhmm(pts[0][0])}</text><text x="${W - R - 28}" y="${H - 3}">${hhmm(last[0])}</text></svg>`;
+}
+
+// Botones de «siguiente paso» bajo la respuesta
+function nextSteps(msg, actions) {
+  const row = document.createElement("div");
+  row.className = "next-steps";
+  actions.forEach((a) => {
+    const b = document.createElement("button");
+    b.textContent = a.texto;
+    if (a.seguir && state.follow.has(a.seguir)) { b.textContent = "★ Siguiendo"; b.classList.add("on"); }
+    b.addEventListener("click", () => {
+      if (a.pregunta) ask(a.pregunta);
+      else if (a.mapa) { showView("monitor"); map.flyTo({ center: a.mapa, zoom: 9 }); }
+      else if (a.seguir) {
+        flip(state.follow, a.seguir);
+        localStorage.setItem("ccf-follow", JSON.stringify([...state.follow]));
+        const on = state.follow.has(a.seguir);
+        b.textContent = on ? "★ Siguiendo" : "★ Seguir";
+        b.classList.toggle("on", on);
+        render();
+      }
+    });
+    row.appendChild(b);
+  });
+  msg.insertBefore(row, msg.querySelector(".ts"));
 }
 
 function rememberQuestion(q) {

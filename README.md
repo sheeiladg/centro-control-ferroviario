@@ -77,7 +77,12 @@ El panel es una página estática (`src/ccf/web/`) que consulta la API cada 30 s
   su tendencia y una barra con el reparto de trenes por estado.
 - **Agente IA:** chat con el agente, preguntas sugeridas, estado del modelo, incidencias
   que se pueden analizar con un clic, procedimientos citados en la última respuesta y
-  herramientas y límites del agente.
+  herramientas y límites del agente. Las respuestas sobre trenes traen un **minimapa** con el
+  tren resaltado, una **minigráfica** de su retraso y **botones de siguiente paso** (seguir el tren,
+  verlo en el mapa, ¿recupera tiempo?, ¿es normal su retraso?, trenes cercanos, protocolo).
+  El agente puede analizar la evolución de un tren (`evolucion_tren`), compararlo con los de su
+  tipo y corredor (`comparar_retraso`), ver si el retraso es aislado o de la zona
+  (`trenes_cercanos`) y resumir una ciudad (`estado_ciudad`).
 - **Analítica:** indicadores, trenes con mayor retraso (con seguimiento), incidencias y
   avisos, evolución del retraso medio, puntualidad por tipo de servicio y estado del sistema.
 - **Procedimientos (RAG):** documentos de la base de conocimiento y búsqueda directa
