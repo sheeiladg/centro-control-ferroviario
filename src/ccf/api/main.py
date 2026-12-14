@@ -176,6 +176,10 @@ async def track_requests(request: Request, call_next):
     path = route.path if route else "otros"
     metrics.HTTP_REQUESTS.labels(path, str(response.status_code)).inc()
     metrics.HTTP_LATENCY.labels(path).observe(time.perf_counter() - start)
+    # El panel (HTML, JS y CSS) siempre se revalida: tras publicar una versión nueva, el navegador
+    # la carga sin tener que pulsar Ctrl + F5 (si no ha cambiado, el servidor responde 304 y no se descarga).
+    if request.url.path == "/" or request.url.path.endswith((".html", ".js", ".css")):
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 
