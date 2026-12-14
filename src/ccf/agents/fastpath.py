@@ -265,6 +265,7 @@ def _most_delayed(tools: NetworkTools) -> tuple[str, list[str]]:
         return "Ahora mismo no hay trenes con retraso de 5 minutos o más.", ["resumen_red"]
     lines = [f"Hay {_n(len(delayed), 'tren', 'trenes')} con 5 minutos o más de retraso. " + ("Los que más llevan:" if len(delayed) > 1 else "Es este:")]
     lines += [f"- {t.product} {t.train_code}: {t.origin} → {t.destination} (+{t.delay_min} min)" for t in delayed[:8]]
+    tools.train_bars(delayed[:10], "Trenes con más retraso ahora (min)")
     lines.append("Datos: RadarDeTrenes (Renfe y ADIF).")
     return "\n".join(lines), ["resumen_red"]
 

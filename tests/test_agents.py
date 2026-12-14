@@ -283,3 +283,18 @@ def test_estado_de_una_ciudad_y_botones():
     assert r and "5 trenes" in r.answer and r.acciones
     r = fast_result(tools, "Tren 00733")
     assert {a["texto"] for a in r.acciones} >= {"★ Seguir", "Ver en el mapa", "¿Es normal su retraso?"}
+
+
+def test_graficos_en_el_chat():
+    from ccf.agents.agent import fast_result
+    r = fast_result(_insight_tools(), "¿Es normal el retraso del tren 00733?")
+    (g,) = r.graficos
+    assert g["tipo"] == "barras" and g["barras"][0]["valor"] == 16 and g["barras"][1]["nivel"] == "ref"
+    r = fast_result(_insight_tools(), "¿Qué trenes tiene cerca el tren 00733?")
+    assert len(r.graficos[0]["barras"]) == 6 and "(este)" in r.graficos[0]["barras"][0]["etiqueta"]
+    r = fast_result(_insight_tools(), "¿Cómo está Valladolid?")
+    assert r.graficos[0]["tipo"] == "reparto" and sum(p["valor"] for p in r.graficos[0]["partes"]) == 5
+    r = fast_result(_insight_tools(), "¿Qué trenes van con más retraso?")
+    assert r.graficos and r.graficos[0]["barras"][0]["valor"] == 16
+    r = fast_result(_insight_tools(), "¿Cómo está la red?")
+    assert r.graficos[0]["unidad"] == "%" and r.graficos[0]["barras"][0]["valor"] == 67

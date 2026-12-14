@@ -37,6 +37,10 @@ indicadores con su tendencia y abajo un resumen del estado de la red. Los datos 
 - *«¿Cómo está Valencia?»*: trenes que salen, llegan o paran allí, retrasos y avisos de Cercanías.
 - *«¿Qué dice el protocolo ante un retraso grave?»*: respuesta basada en los procedimientos, con cita.
 
+Cuando ayuda a entender la respuesta, el chat la acompaña de un gráfico: barras con los trenes que
+más retraso llevan, la comparación de un tren con lo habitual, el retraso de los trenes cercanos, el
+reparto de una ciudad entre trenes en hora y con retraso, o la puntualidad por tipo de servicio.
+
 Debajo de cada respuesta hay botones con el siguiente paso lógico: seguir el tren, verlo en el mapa,
 compararlo o consultar el protocolo.
 

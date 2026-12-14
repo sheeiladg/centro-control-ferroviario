@@ -90,6 +90,7 @@ class AgentResult:
     ubicaciones: list[dict] = field(default_factory=list)  # trenes para el minimapa del chat
     serie: dict | None = None                             # evolución del retraso (minigráfica del chat)
     acciones: list[dict] = field(default_factory=list)     # botones de «siguiente paso»
+    graficos: list[dict] = field(default_factory=list)     # gráficos de barras o de reparto
 
 
 class Agent:
@@ -102,7 +103,8 @@ class Agent:
 
     def tools_extras(self) -> dict:
         """Lo que las herramientas dejaron para el panel: minimapa, minigráfica y botones."""
-        return {"ubicaciones": list(self.tools.located), "serie": self.tools.series, "acciones": list(self.tools.suggested)}
+        return {"ubicaciones": list(self.tools.located), "serie": self.tools.series, "acciones": list(self.tools.suggested),
+                "graficos": list(self.tools.charts)}
 
     def run(self, question: str, history: list[dict] | None = None, context: str = "") -> AgentResult:
         """Ejecuta el agente y devuelve la respuesta completa."""
@@ -219,7 +221,7 @@ def fast_result(tools: NetworkTools, question: str, history: list[dict] | None =
     for name in used:
         metrics.AGENT_TOOL_CALLS.labels(name).inc()
     return AgentResult(answer, used, [], direct=True, ubicaciones=list(tools.located), serie=tools.series,
-                       acciones=list(tools.suggested))
+                       acciones=list(tools.suggested), graficos=list(tools.charts))
 
 
 def network_assistant(llm: LLM, tools: NetworkTools) -> Agent:

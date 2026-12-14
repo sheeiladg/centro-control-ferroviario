@@ -519,8 +519,10 @@ async function runAgent(path, body, q) {
   const plain = res.answer.replace(/\n*Fuentes: .*$/s, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#+\s*/gm, "");
   const msg = addMsg("bot", plain, res.sources, tools, res.elapsed);
   const bubble = msg.querySelector(".bubble");
-  if (res.serie?.puntos?.length > 1 || res.ubicaciones?.length) msg.classList.add("wide");
+  const charts = (res.graficos || []).slice(-3);
+  if (res.serie?.puntos?.length > 1 || res.ubicaciones?.length || charts.length) msg.classList.add("wide");
   if (res.serie?.puntos?.length > 1) delayChart(bubble, res.serie);
+  charts.forEach((g) => (g.tipo === "reparto" ? splitChart : barChart)(bubble, g));
   if (res.ubicaciones?.length) miniMap(bubble, res.ubicaciones);
   if (res.acciones?.length) nextSteps(msg, res.acciones);
   renderLastSources(res.sources || []);
@@ -594,6 +596,35 @@ function delayChart(bubble, serie) {
       <path d="${line}" stroke="${c}" stroke-width="2.2" fill="none"/>
       <circle cx="${x(last[0])}" cy="${y(last[1])}" r="4" fill="${c}"/>
       <text x="${L}" y="${H - 3}">${hhmm(pts[0][0])}</text><text x="${W - R - 28}" y="${H - 3}">${hhmm(last[0])}</text></svg>`;
+}
+
+// Gráfico de barras horizontales (trenes con más retraso, comparación, trenes cercanos, puntualidad)
+const BAR_COLORS = { ...COLORS, ref: "#6b7499" };
+function barChart(bubble, g) {
+  const box = document.createElement("div");
+  box.className = "mini-chart";
+  bubble.insertBefore(box, bubble.querySelector(".tools") || null);
+  const max = g.maximo || Math.max(5, ...g.barras.map((b) => b.valor), g.umbral ? state.threshold : 0);
+  const thr = g.umbral && state.threshold <= max
+    ? `<span class="bc-thr" style="left:${(100 * state.threshold) / max}%" title="Umbral de retraso grave: ${state.threshold} min"></span>` : "";
+  box.innerHTML = `<div class="mc-title">${esc(g.titulo)}</div>` + g.barras.map((b) => `
+    <div class="bc-row">
+      <span class="bc-lbl" title="${esc(b.etiqueta)}">${esc(b.etiqueta)}</span>
+      <span class="bc-track">${thr}<span class="bc-bar" style="width:${Math.max(1.5, (100 * b.valor) / max)}%;background:${BAR_COLORS[b.nivel] || BAR_COLORS.ref}"></span></span>
+      <span class="bc-val">${fmt(b.valor, b.valor % 1 ? 1 : 0)}${g.unidad === "%" ? " %" : " min"}</span>
+    </div>`).join("");
+}
+
+// Barra de reparto: cuántos trenes van en hora, con retraso leve y con retraso grave
+function splitChart(bubble, g) {
+  const box = document.createElement("div");
+  box.className = "mini-chart";
+  bubble.insertBefore(box, bubble.querySelector(".tools") || null);
+  const total = g.partes.reduce((s, p) => s + p.valor, 0) || 1;
+  const parts = g.partes.filter((p) => p.valor > 0);
+  box.innerHTML = `<div class="mc-title">${esc(g.titulo)}</div>
+    <div class="sc-bar">${parts.map((p) => `<span style="flex:${p.valor};background:${COLORS[p.nivel]}" title="${esc(p.etiqueta)}: ${p.valor}"></span>`).join("")}</div>
+    <div class="sc-legend">${g.partes.map((p) => `<span><i style="background:${COLORS[p.nivel]}"></i>${esc(p.etiqueta)}: <b>${fmt(p.valor)}</b> (${Math.round((100 * p.valor) / total)} %)</span>`).join("")}</div>`;
 }
 
 // Botones de «siguiente paso» bajo la respuesta

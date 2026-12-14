@@ -38,6 +38,7 @@ class NetworkTools:
         self.located: list[dict] = []    # trenes para el minimapa del chat
         self.series: dict | None = None  # evolución del retraso de un tren (minigráfica del chat)
         self.suggested: list[dict] = []  # botones de «siguiente paso» bajo la respuesta
+        self.charts: list[dict] = []     # gráficos de barras o de reparto para el chat
         self.cited: list[str] = []  # fuentes consultadas en la conversación actual
 
     # ---- implementaciones -------------------------------------------------
@@ -49,13 +50,19 @@ class NetworkTools:
         by_product: dict[str, list[int]] = {}
         for t in trains:
             by_product.setdefault(t.product, []).append(t.delay_min)
+        top = sorted(by_product.items(), key=lambda x: -len(x[1]))[:6]
+        punct = {p: round(100 * sum(d < 5 for d in ds) / len(ds)) for p, ds in top}
+        self.add_bars("Puntualidad por tipo de servicio (% de trenes en hora)",
+                      [{"etiqueta": f"{p} ({len(ds)})", "valor": punct[p],
+                        "nivel": "ok" if punct[p] >= 80 else "leve" if punct[p] >= 60 else "grave"} for p, ds in top],
+                      unidad="%", maximo=100)
         return {
             "datos_de": newest.isoformat(),
             "trenes_en_circulacion": len(trains),
             "trenes_con_retraso_relevante": sum(t.delay_min >= self.threshold for t in trains),
             "retraso_medio_min": round(mean(t.delay_min for t in trains), 1),
-            "por_producto": {p: {"trenes": len(d), "retraso_medio_min": round(mean(d), 1)}
-                             for p, d in sorted(by_product.items(), key=lambda x: -len(x[1]))[:6]},
+            "por_producto": {p: {"trenes": len(d), "retraso_medio_min": round(mean(d), 1), "puntualidad_pct": punct[p]}
+                             for p, d in top},
         }
 
     def listar_anomalias(self) -> dict:
@@ -104,6 +111,33 @@ class NetworkTools:
         if len(main) == 1:
             self.suggested = train_actions(main[0])
 
+    # ---- gráficos para el chat ------------------------------------------------
+    def level(self, minutes: int) -> str:
+        return "ok" if minutes < 5 else "leve" if minutes < self.threshold else "grave"
+
+    def add_bars(self, titulo: str, barras: list[dict], unidad: str = "min", maximo: float | None = None,
+                 umbral: bool = False) -> None:
+        """Gráfico de barras horizontales. Cada barra: etiqueta, valor y nivel (ok, leve, grave o ref)."""
+        self.charts = [c for c in self.charts if c["titulo"] != titulo]  # sin repetir el mismo gráfico
+        if barras:
+            self.charts.append({"tipo": "barras", "titulo": titulo, "unidad": unidad, "maximo": maximo,
+                                "umbral": umbral, "barras": barras})
+
+    def add_split(self, titulo: str, trains: list) -> None:
+        """Barra de reparto: cuántos trenes van en hora, con retraso leve y con retraso grave."""
+        counts = {k: sum(self.level(t.delay_min) == k for t in trains) for k in ("ok", "leve", "grave")}
+        self.charts = [c for c in self.charts if c["titulo"] != titulo]
+        if trains:
+            names = {"ok": "En hora", "leve": f"Retraso leve (5–{self.threshold - 1} min)",
+                     "grave": f"Retraso grave ({self.threshold}+ min)"}
+            self.charts.append({"tipo": "reparto", "titulo": titulo, "partes": [
+                {"etiqueta": names[k], "valor": v, "nivel": k} for k, v in counts.items()]})
+
+    def train_bars(self, trains: list, titulo: str, extra=None) -> None:
+        """Barras con el retraso de varios trenes; «extra(t)» añade texto a la etiqueta."""
+        self.add_bars(titulo, [{"etiqueta": f"{t.product} {t.train_code}" + (extra(t) if extra else ""),
+                                "valor": t.delay_min, "nivel": self.level(t.delay_min)} for t in trains], umbral=True)
+
     # ---- análisis de un tren y de una ciudad ---------------------------------
     def _find(self, codigo: str):
         code = "".join(ch for ch in str(codigo) if ch.isdigit()).lstrip("0")
@@ -145,6 +179,15 @@ class NetworkTools:
         same = [x.delay_min for x in trains if (x.corridor or x.line) == corr and x.id != t.id] if corr else []
         if len(same) >= 3:
             out.update(corredor=corr, trenes_corredor=len(same), mediana_corredor_min=median(same))
+        bars = [{"etiqueta": f"Este tren ({t.product} {t.train_code})", "valor": t.delay_min, "nivel": self.level(t.delay_min)}]
+        if "mediana_mismo_tipo_min" in out:
+            bars.append({"etiqueta": f"Habitual en {t.product} (mediana de {len(peers)})",
+                         "valor": out["mediana_mismo_tipo_min"], "nivel": "ref"})
+        if "mediana_corredor_min" in out and len(same) != len(peers):
+            bars.append({"etiqueta": f"Habitual en su corredor (mediana de {len(same)})",
+                         "valor": out["mediana_corredor_min"], "nivel": "ref"})
+        if len(bars) > 1:
+            self.add_bars(f"Retraso del {t.product} {t.train_code} comparado (min)", bars, umbral=True)
         return out
 
     def trenes_cercanos(self, codigo: str, radio_km: float = 30) -> dict:
@@ -156,6 +199,10 @@ class NetworkTools:
         near = [(d, x) for d, x in near if d <= radio_km]
         delayed = [x for _, x in near if x.delay_min >= 5]
         self.locate([t] + [x for _, x in near[:14]], principal={t.id}, max_n=15)
+        if near:
+            self.train_bars([t] + [x for _, x in near[:7]], f"Retraso de los trenes a menos de {radio_km:g} km (min)",
+                            extra=lambda x: " (este)" if x.id == t.id else
+                            f" · {round(distance_km(t.latitude, t.longitude, x.latitude, x.longitude))} km")
         if not near:
             verdict = "no hay otros trenes cerca: no se puede saber si el retraso es de la zona"
         elif t.delay_min >= 5 and len(delayed) >= max(2, len(near) // 2):
@@ -186,6 +233,7 @@ class NetworkTools:
         delayed = sorted((t for t in hits if t.delay_min >= 5), key=lambda t: -t.delay_min)
         self.locate(hits[:40], principal=set(), max_n=40)
         self.suggested = city_actions(ciudad)
+        self.add_split(f"Trenes de {ciudad.title()} según su retraso", hits)
         return {"ciudad": ciudad, "trenes": len(hits), "con_retraso": len(delayed),
                 "retraso_medio_min": round(mean(t.delay_min for t in hits), 1) if hits else None,
                 "mas_retrasados": [{"tren": f"{t.product} {t.train_code}", "recorrido": f"{t.origin} → {t.destination}",
