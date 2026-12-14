@@ -114,3 +114,22 @@ def test_preguntas_sugeridas_responden_al_momento_sin_modelo():
     with client.stream("POST", "/chat/stream", json={"question": "¿Qué incidencias hay ahora y a qué trenes afectan?"}) as r:
         events = [json.loads(line) for line in r.iter_lines() if line]
     assert events[-1]["type"] == "done" and events[-1]["direct"] is True
+
+
+def test_limite_de_preguntas_a_la_ia(monkeypatch):
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from ccf.api import main
+    monkeypatch.setattr(main.get_settings(), "chat_per_minute", 2)
+    monkeypatch.setattr(main.get_settings(), "chat_per_day", 0)
+    main._QUOTA.update(day=None, today=0, ip={})
+    req = Request({"type": "http", "headers": [(b"x-forwarded-for", b"1.2.3.4")], "client": ("1.2.3.4", 1)})
+    main.check_quota(req)
+    main.check_quota(req)
+    try:
+        main.check_quota(req)
+        raise AssertionError("debería haber cortado la tercera pregunta")
+    except HTTPException as exc:
+        assert exc.status_code == 429
+    main._QUOTA.update(day=None, today=0, ip={})

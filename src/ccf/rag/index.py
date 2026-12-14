@@ -67,6 +67,20 @@ def _tokens(text: str) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]{3,}", text)}
 
 
+# Palabras vacías: no ayudan a encontrar el apartado correcto
+STOP = {"que", "qué", "quien", "cual", "como", "cómo", "para", "por", "con", "los", "las", "del", "una", "uno", "unos",
+        "unas", "hay", "ante", "debo", "debe", "deben", "hacer", "hago", "dice", "sobre", "segun", "sin", "mas", "puede",
+        "ser", "cuando", "cuándo", "este", "esta", "esto", "haya", "son", "the", "protocolo", "protocolos",
+        "procedimiento", "procedimientos", "explica", "explicame", "dime", "pasa", "caso"}
+STOP = {unicodedata.normalize("NFKD", w).encode("ascii", "ignore").decode() for w in STOP}
+
+
+def _stems(text: str) -> list[str]:
+    """Palabras sin acentos, recortadas a 5 letras («catenaria» y «catenarias» cuentan igual)."""
+    text = unicodedata.normalize("NFKD", text.lower()).encode("ascii", "ignore").decode()
+    return [w[:5] for w in re.findall(r"[a-z0-9]{3,}", text) if w not in STOP]
+
+
 class KnowledgeBase:
     def __init__(self, chunks: list[Chunk], vectors: np.ndarray | None = None, embedder=None) -> None:
         self.chunks, self.vectors, self.embedder = chunks, vectors, embedder
@@ -90,6 +104,28 @@ class KnowledgeBase:
         vectors = data["vectors"] if data["vectors"].size else None
         return cls([Chunk(**c) for c in json.loads(str(data["chunks"]))], vectors, embedder)
 
+    def _bm25(self, query: str) -> np.ndarray:
+        """Búsqueda por palabras clave con BM25: premia las palabras poco frecuentes (como «catenaria»)
+        frente a las que salen en todos los documentos (como «retraso»). El título del apartado cuenta doble.
+        Devuelve puntuaciones entre 0 y 1."""
+        docs = [_stems(c.section) * 2 + _stems(c.text) for c in self.chunks]
+        q = set(_stems(query))
+        if not q:
+            return np.zeros(len(docs))
+        n, avg = len(docs), sum(map(len, docs)) / len(docs)
+        df = {w: sum(w in set(d) for d in docs) for w in q}
+        scores = []
+        for d in docs:
+            s = 0.0
+            for w in q:
+                tf = d.count(w)
+                if tf:
+                    idf = np.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5))
+                    s += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * len(d) / avg))
+            scores.append(s)
+        arr = np.array(scores)
+        return arr / arr.max() if arr.max() > 0 else arr
+
     @staticmethod
     def _normalize(m: np.ndarray) -> np.ndarray:
         return m / np.clip(np.linalg.norm(m, axis=1, keepdims=True), 1e-9, None)
@@ -104,9 +140,8 @@ class KnowledgeBase:
                 scores = self.vectors @ q
             except Exception:  # el servidor de vectores no responde: seguimos con la búsqueda por palabras
                 log.warning("No se pudo calcular el vector de la consulta; uso búsqueda por palabras clave")
-        if scores is None:  # alternativa léxica: proporción de palabras de la pregunta presentes en el trozo
-            qt = _tokens(query)
-            scores = np.array([len(qt & _tokens(c.section + " " + c.text)) / max(len(qt), 1) for c in self.chunks])
+        if scores is None:  # alternativa léxica (sin modelo de vectores, p. ej. en la nube)
+            scores = self._bm25(query)
         order = np.argsort(-scores)[:k]
         return [(self.chunks[i], float(scores[i])) for i in order if scores[i] > min_score]
 
@@ -116,6 +151,9 @@ def main() -> None:
     from ccf.config import get_settings
     from ccf.llm import OpenAICompatibleLLM
     s = get_settings()
+    if not s.embeddings_enabled:
+        print("CCF_EMBED_MODEL=none: sin índice de vectores, el RAG usará búsqueda por palabras clave.")
+        return
     try:
         kb = KnowledgeBase.build(s.docs_dir, OpenAICompatibleLLM())
     except Exception as exc:  # típicamente: Ollama no está arrancado o no se alcanza

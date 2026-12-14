@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     grafana_url: str = "http://localhost:3000"
     llm_api_key: str = "ollama"  # Ollama ignora la clave, pero el cliente necesita una
     llm_model: str = "qwen3:4b"
-    embed_model: str = "nomic-embed-text"
+    embed_model: str = "nomic-embed-text"  # "none" = sin vectores (búsqueda por palabras clave)
     # Los vectores del RAG pueden venir de otro servidor que el chat (p. ej. chat en Groq y
     # vectores en Ollama local). Vacío = el mismo servidor que el chat.
     embed_base_url: str = ""
@@ -41,8 +41,19 @@ class Settings(BaseSettings):
     # "none" lo desactiva en Ollama; déjalo vacío si tu proveedor no admite reasoning_effort.
     llm_reasoning_effort: str = "none"
     llm_max_tokens: int = 500          # respuestas cortas = respuestas rápidas
+    # ---- Publicación en Internet (un solo contenedor, p. ej. Render) ----
+    # true = la API también descarga los datos cada CCF_INGEST_INTERVAL_S (sin servicio "ingest" aparte)
+    ingest_in_api: bool = False
+    # Límite de preguntas a la IA por visitante (IP) y minuto, y por día en total. 0 = sin límite.
+    # Protege la cuota gratuita de Groq cuando la web es pública.
+    chat_per_minute: int = 0
+    chat_per_day: int = 0
     docs_dir: str = "docs/protocolos"
     index_path: str = "data/rag_index.npz"
+
+    @property
+    def embeddings_enabled(self) -> bool:
+        return self.embed_model.strip().lower() not in ("", "none")
 
 
 @lru_cache

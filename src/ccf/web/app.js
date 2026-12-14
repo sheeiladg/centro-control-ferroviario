@@ -670,7 +670,8 @@ async function loadSystem() {
     $("#sys-runs").innerHTML = `<table><tr><th>Fuente</th><th>Inicio</th><th>Registros</th><th>Descartados</th><th>Resultado</th></tr>${runs.map((r) =>
       `<tr><td>${esc(r.source)}</td><td>${esc(new Date(r.started_at).toLocaleTimeString("es-ES"))}</td><td>${esc(r.items)}</td><td>${esc(r.discarded)}</td>
        <td style="color:${r.ok ? "var(--ok)" : "var(--grave)"}">${r.ok ? "OK" : esc(r.error)}</td></tr>`).join("")}</table>`;
-    $("#grafana-link").href = cfg.grafana_url;
+    $("#grafana-link").href = cfg.grafana_url || "#";
+    $("#grafana-link").parentElement.classList.toggle("hidden", !cfg.grafana_url);  // en la nube no hay Grafana
   } catch (err) { toast(err.message); }
 }
 

@@ -192,6 +192,24 @@ def test_preguntas_de_datos_se_responden_sin_modelo():
     assert "2 trenes" in fast_result(tools, "¿Cómo está la red?").answer
 
 
+def test_incidencias_nombran_trenes_y_omiten_ascensores():
+    from ccf.agents.agent import fast_result
+    from ccf.data.models import ServiceAlert
+    tools = _fast_tools()
+    tools.storage.save_snapshot(FleetSnapshot(updated_at=NOW, trains=[
+        Train(id="ld-7", train_code="00733", type="long_distance", latitude=40, longitude=-3, delay_min=48,
+              product="Alvia", origin="Madrid", destination="Gijón", observed_at=NOW)]))
+    tools.storage.save_service_alerts([
+        ServiceAlert(id="a1", text="Ascensor fuera de servicio en la estación de Abando", nucleo="Bilbao"),
+        ServiceAlert(id="a2", text="Circulación interrumpida entre Atocha y Sol por avería", nucleo="Madrid", lines=["C3", "C4"]),
+    ], NOW)
+    answer = fast_result(tools, "¿Qué incidencias hay?").answer
+    assert "00733" in answer or "Gijón" in answer       # el tren afectado aparece por su nombre o su recorrido
+    assert "Atocha y Sol" in answer and "Abando" not in answer
+    assert "1 aviso de ascensores" in answer
+    assert "1 trenes" not in answer
+
+
 def test_preguntas_de_protocolo_o_bloqueadas_van_al_agente():
     from ccf.agents.agent import fast_result
     tools = _fast_tools()

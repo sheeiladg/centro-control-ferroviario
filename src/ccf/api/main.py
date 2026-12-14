@@ -70,10 +70,11 @@ def _keep_model_warm() -> None:
         start = time.perf_counter()
         if not llm.local:  # modelo en la nube: siempre listo; solo mantenemos el de vectores si es local
             LLM_STATE.update(listo=True, ultimo_error=None)
-            try:
-                llm.embed(["calentamiento"])
-            except Exception:
-                pass
+            if get_settings().embeddings_enabled:
+                try:
+                    llm.embed(["calentamiento"])
+                except Exception:
+                    pass
             time.sleep(every)
             continue
         try:
@@ -96,10 +97,29 @@ def _keep_model_warm() -> None:
         time.sleep(every if LLM_STATE["listo"] else 30)
 
 
+def _ingest_loop() -> None:
+    """Ingesta dentro de la propia API, para publicar todo en un solo contenedor (p. ej. Render)."""
+    from ccf.data.clients.radardetrenes import RadarDeTrenesClient
+    from ccf.data.clients.renfe import RenfeAlertsClient
+    from ccf.data.ingest import run_once
+
+    s = get_settings()
+    radar, renfe = RadarDeTrenesClient(), RenfeAlertsClient()
+    storage = get_services().storage
+    while True:
+        try:
+            run_once(radar, storage, renfe)
+        except Exception as exc:  # una ingesta fallida no debe tumbar la API: se reintenta en el siguiente ciclo
+            log.warning("Ingesta fallida: %s", exc)
+        time.sleep(s.ingest_interval_s)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     if get_settings().llm_keepalive_s > 0:
         threading.Thread(target=_keep_model_warm, name="llm-keepalive", daemon=True).start()
+    if get_settings().ingest_in_api:
+        threading.Thread(target=_ingest_loop, name="ingest", daemon=True).start()
     yield
 
 
@@ -125,6 +145,8 @@ def get_services() -> Services:
         s = get_settings()
         llm = OpenAICompatibleLLM()
         try:
+            if not s.embeddings_enabled:
+                raise FileNotFoundError(s.index_path)
             kb = KnowledgeBase.load(s.index_path, llm)
         except FileNotFoundError:
             log.warning("No hay índice RAG en %s: uso búsqueda por palabras clave. Ejecuta python -m ccf.rag.index", s.index_path)
@@ -261,15 +283,43 @@ def procedures_search(q: str = Query(min_length=2, max_length=300), svc: Service
 def ui_config():
     s = get_settings()
     local = any(h in s.llm_base_url for h in ("localhost", "127.0.0.1", "host.docker.internal", ":11434"))
-    return {"grafana_url": s.grafana_url, "umbral_min": s.delay_alert_min, "modelo": s.llm_model,
+    return {"grafana_url": s.grafana_url if s.grafana_url.startswith("http") else "", "umbral_min": s.delay_alert_min, "modelo": s.llm_model,
             "proveedor": "Ollama (local)" if local else s.llm_base_url.split("/")[2],
             "respuestas_directas": s.fast_answers}
 
 
+# ---- límite de uso del modelo (cuando la web es pública) ----------------------
+_QUOTA: dict = {"day": None, "today": 0, "ip": {}}
+_QUOTA_LOCK = threading.Lock()
+
+
+def check_quota(request: Request) -> None:
+    """Corta con un 429 si un visitante hace demasiadas preguntas a la IA o se acaba el cupo diario.
+    Las respuestas directas no cuentan: no gastan el modelo."""
+    s = get_settings()
+    if not (s.chat_per_minute or s.chat_per_day):
+        return
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0].strip()
+    now = time.time()
+    with _QUOTA_LOCK:
+        today = datetime.now(timezone.utc).date()
+        if _QUOTA["day"] != today:
+            _QUOTA.update(day=today, today=0, ip={})
+        if s.chat_per_day and _QUOTA["today"] >= s.chat_per_day:
+            raise HTTPException(429, "Se ha alcanzado el límite diario de preguntas a la IA de esta demo. "
+                                     "Las consultas de datos (incidencias, trenes, retrasos) siguen funcionando.")
+        recent = [t for t in _QUOTA["ip"].get(ip, []) if now - t < 60]
+        if s.chat_per_minute and len(recent) >= s.chat_per_minute:
+            raise HTTPException(429, "Demasiadas preguntas seguidas. Espera un minuto y vuelve a intentarlo.")
+        _QUOTA["ip"][ip] = [*recent, now]
+        _QUOTA["today"] += 1
+
+
 @app.post("/chat")
-def chat(req: ChatRequest, svc: Services = Depends(get_services)):
+def chat(req: ChatRequest, request: Request, svc: Services = Depends(get_services)):
     if fast := fast_result(svc.tools(), req.question):
         return fast.__dict__
+    check_quota(request)
     try:
         tools = svc.tools()
         res = network_assistant(svc.llm, tools).run(req.question, [t.model_dump() for t in req.history],
@@ -281,7 +331,8 @@ def chat(req: ChatRequest, svc: Services = Depends(get_services)):
 
 
 @app.post("/anomalies/explain")
-def explain(req: ExplainRequest, svc: Services = Depends(get_services)):
+def explain(req: ExplainRequest, request: Request, svc: Services = Depends(get_services)):
+    check_quota(request)
     alerts_ = svc.storage.active_service_alerts(datetime.now(timezone.utc) - timedelta(minutes=30))
     found = detect_all(svc.storage.latest_trains(), svc.threshold, alerts_)
     if req.index >= len(found):
@@ -309,11 +360,12 @@ def _stream(agent: Agent, question: str, history: list[dict], context: str):
 
 
 @app.post("/chat/stream")
-def chat_stream(req: ChatRequest, svc: Services = Depends(get_services)):
+def chat_stream(req: ChatRequest, request: Request, svc: Services = Depends(get_services)):
     tools = svc.tools()
     if fast := fast_result(tools, req.question):  # consulta de datos habitual: sin esperar al modelo
         events = [{"type": "step", "text": "Consultando los datos"}, {"type": "done", **fast.__dict__}]
         return StreamingResponse((json.dumps(e, ensure_ascii=False) + "\n" for e in events), media_type="application/x-ndjson")
+    check_quota(request)
     agent = network_assistant(svc.llm, tools)
     try:
         context = network_context(tools, req.question)
@@ -324,7 +376,8 @@ def chat_stream(req: ChatRequest, svc: Services = Depends(get_services)):
 
 
 @app.post("/anomalies/explain/stream")
-def explain_stream(req: ExplainRequest, svc: Services = Depends(get_services)):
+def explain_stream(req: ExplainRequest, request: Request, svc: Services = Depends(get_services)):
+    check_quota(request)
     alerts_ = svc.storage.active_service_alerts(datetime.now(timezone.utc) - timedelta(minutes=30))
     found = detect_all(svc.storage.latest_trains(), svc.threshold, alerts_)
     if req.index >= len(found):

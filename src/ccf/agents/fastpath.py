@@ -12,9 +12,11 @@ y dando formato al resultado. Este "enrutador" lo detecta con palabras clave:
 
 Se puede desactivar con CCF_FAST_ANSWERS=false.
 """
+import re
 from datetime import datetime
 
 from ccf.agents.tools import STOPWORDS, NetworkTools, _words
+from ccf.analysis.anomalies import detect_all
 
 INCIDENT_WORDS = {"incidencia", "incidencias", "aviso", "avisos", "alerta", "alertas", "anomalia", "anomalias",
                   "averia", "averias"}
@@ -68,21 +70,50 @@ def quick_answer(tools: NetworkTools, question: str) -> tuple[str, list[str]] | 
     return None
 
 
+# Avisos de accesibilidad (ascensores, escaleras mecánicas...): no afectan a la circulación de los trenes
+ACCESS_RE = re.compile(r"ascensor|escalera|mec[aá]nica|accesibilidad|rampa|plataforma elevadora|salvaescaleras", re.I)
+
+
+def _n(n: int, singular: str, plural: str) -> str:
+    """«1 tren», «3 trenes»."""
+    return f"{n} {singular if n == 1 else plural}"
+
+
 def _incidents(tools: NetworkTools) -> tuple[str, list[str]]:
-    anomalies = tools.listar_anomalias()
-    avisos = tools.incidencias_activas()
+    trains = {t.id: t for t in tools.storage.latest_trains()}
+    anomalies = detect_all(list(trains.values()), tools.threshold, tools._service_alerts())
     lines = []
-    total_an = anomalies.get("total", 0)
-    if total_an:
-        lines.append(f"Situaciones anómalas detectadas ahora: {total_an}. Las más relevantes:")
-        lines += [f"- {a['titulo']}. {a['detalle']}" for a in anomalies["anomalias"][:5]]
+    # 1) Primero, lo que afecta a los trenes: retrasos anómalos y retrasos en cadena, con los trenes por su nombre
+    train_anoms = [a for a in anomalies if a.train_ids]
+    if train_anoms:
+        lines.append(f"Incidencias que afectan a trenes ahora: {len(train_anoms)}.")
+        for a in train_anoms[:5]:
+            affected = sorted((trains[i] for i in a.train_ids if i in trains), key=lambda t: -t.delay_min)
+            if len(affected) == 1:
+                t = affected[0]
+                lines.append(f"- {a.title}. Recorrido: {t.origin} → {t.destination}.")
+                continue
+            names = ", ".join(f"{t.product} {t.train_code} (+{t.delay_min} min)" for t in affected[:4])
+            more = f" y {len(affected) - 4} más" if len(affected) > 4 else ""
+            lines.append(f"- {a.title}." + (f" Trenes: {names}{more}." if names else ""))
     else:
-        lines.append("Ahora mismo no se detectan situaciones anómalas en los trenes.")
-    cerc = avisos.get("avisos_cercanias", [])
-    if cerc:
-        lines.append(f"\nAvisos de Cercanías activos: {avisos.get('total', len(cerc))}. Algunos:")
-        lines += [f"- {a['nucleo']} ({', '.join(a['lineas']) or 'general'}): {a['texto'][:160]}" for a in cerc[:5]]
-    lines.append("\nPara ver qué hacer en cada caso, pulsa «Analizar» en el panel de incidencias: "
+        worst = sorted((t for t in trains.values() if t.delay_min >= tools.threshold), key=lambda t: -t.delay_min)
+        if worst:
+            lines.append(f"No hay situaciones anómalas, pero {_n(len(worst), 'tren lleva', 'trenes llevan')} "
+                         f"{tools.threshold} minutos o más de retraso:")
+            lines += [f"- {t.product} {t.train_code}: {t.origin} → {t.destination} (+{t.delay_min} min)" for t in worst[:5]]
+        else:
+            lines.append("Ahora mismo no hay incidencias que afecten a los trenes.")
+    # 2) Después, los avisos de Cercanías que afectan al servicio (sin los de ascensores y escaleras)
+    avisos = tools.incidencias_activas().get("avisos_cercanias", [])
+    service = [a for a in avisos if not ACCESS_RE.search(a["texto"])]
+    skipped = len(avisos) - len(service)
+    if service:
+        lines.append(f"\nAvisos de Cercanías que afectan al servicio: {len(service)}.")
+        lines += [f"- {a['nucleo']} ({', '.join(a['lineas']) or 'general'}): {a['texto'][:160]}" for a in service[:4]]
+    if skipped:
+        lines.append(f"(No incluyo {_n(skipped, 'aviso', 'avisos')} de ascensores o escaleras, que no afectan a la circulación.)")
+    lines.append("\nPara ver qué hacer en cada caso, pulsa «Analizar» en la lista de incidencias: "
                  "la IA lo explicará y propondrá acciones según los protocolos.")
     lines.append("Datos: RadarDeTrenes (Renfe y ADIF) y Renfe Data (CC BY 4.0).")
     return "\n".join(lines), ["listar_anomalias", "incidencias_activas"]
@@ -93,7 +124,7 @@ def _most_delayed(tools: NetworkTools) -> tuple[str, list[str]]:
     delayed = [t for t in trains if t.delay_min >= 5]
     if not delayed:
         return "Ahora mismo no hay trenes con retraso de 5 minutos o más.", ["resumen_red"]
-    lines = [f"Hay {len(delayed)} trenes con 5 minutos o más de retraso. Los que más llevan:"]
+    lines = [f"Hay {_n(len(delayed), 'tren', 'trenes')} con 5 minutos o más de retraso. " + ("Los que más llevan:" if len(delayed) > 1 else "Es este:")]
     lines += [f"- {t.product} {t.train_code}: {t.origin} → {t.destination} (+{t.delay_min} min)" for t in delayed[:8]]
     lines.append("Datos: RadarDeTrenes (Renfe y ADIF).")
     return "\n".join(lines), ["resumen_red"]
@@ -104,10 +135,11 @@ def _status(tools: NetworkTools) -> tuple[str, list[str]]:
     if "error" in r:
         return r["error"], ["resumen_red"]
     an = tools.listar_anomalias()
-    lines = [f"A las {_hhmm(r['datos_de'])} hay {r['trenes_en_circulacion']} trenes en circulación, "
+    lines = [f"A las {_hhmm(r['datos_de'])} hay {_n(r['trenes_en_circulacion'], 'tren', 'trenes')} en circulación, "
              f"{r['trenes_con_retraso_relevante']} con retraso relevante y un retraso medio de {r['retraso_medio_min']} min."]
     if an.get("total"):
-        lines.append(f"Se detectan {an['total']} situaciones anómalas. Las principales:")
+        lines.append(f"Se detectan {_n(an['total'], 'situación anómala', 'situaciones anómalas')}. "
+                     + ("Las principales:" if an["total"] > 1 else "Es esta:"))
         lines += [f"- {a['titulo']}" for a in an["anomalias"][:4]]
     lines.append("Datos: RadarDeTrenes (Renfe y ADIF).")
     return "\n".join(lines), ["resumen_red", "listar_anomalias"]
@@ -120,6 +152,7 @@ def _trains(tools: NetworkTools, text: str, only_delayed: bool) -> tuple[str, li
         extra = " con retraso" if only_delayed else ""
         return f"No he encontrado trenes{extra} en circulación que coincidan con «{text}».", ["buscar_tren"]
     total = res["total"] if not only_delayed else len(found)
-    head = f"He encontrado {total} trenes{' con retraso' if only_delayed else ''} relacionados con «{text}»"
+    head = f"He encontrado {_n(total, 'tren', 'trenes')}{' con retraso' if only_delayed else ''} " \
+           f"{'relacionado' if total == 1 else 'relacionados'} con «{text}»"
     head += ":" if total <= len(found) else f". Estos son los {len(found)} primeros:"
     return "\n".join([head, *map(_train_line, found), "Datos: RadarDeTrenes (Renfe y ADIF)."]), ["buscar_tren"]

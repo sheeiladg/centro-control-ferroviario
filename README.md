@@ -98,6 +98,30 @@ en la nube, por ejemplo la capa gratuita de [Groq](https://console.groq.com) con
 (`CCF_EMBED_BASE_URL`), y con un modelo en la nube la API no lo precarga para no gastar cuota.
 Ten en cuenta que las preguntas del chat se envían a ese proveedor.
 
+## Publicar en Internet (enlace fijo y gratuito)
+
+El proyecto se puede publicar en [Render](https://render.com) con su plan gratuito, sin tarjeta.
+El fichero `render.yaml` ya lo describe todo: un solo contenedor con la API, el panel web y la
+ingesta de datos (`CCF_INGEST_IN_API=true`).
+
+1. Crea una cuenta en Render entrando con GitHub.
+2. *New* → *Blueprint* y elige este repositorio. Render lee `render.yaml`.
+3. Cuando lo pida, escribe la clave de Groq en `CCF_LLM_API_KEY`. Se guarda como secreto y nunca está en el repositorio.
+4. *Deploy Blueprint*. En unos minutos la web queda en `https://<nombre>.onrender.com`.
+
+Cada `git push` vuelve a publicar la web automáticamente.
+
+Diferencias con la versión local:
+
+- **Sin Ollama:** el chat usa Groq y el RAG busca por palabras clave con BM25 (`CCF_EMBED_MODEL=none`),
+  en vez de por vectores.
+- **Sin Prometheus ni Grafana:** las métricas siguen en `/metrics` y en la pestaña *Sistema*.
+- **El plan gratuito se duerme** tras 15 minutos sin visitas. La primera visita después tarda
+  alrededor de un minuto en despertarlo, y el histórico empieza de cero porque el disco no se conserva.
+- **Límite de preguntas a la IA:** como la web es pública, hay un máximo de 5 por visitante y minuto y de 300 al día
+  (`CCF_CHAT_PER_MINUTE`, `CCF_CHAT_PER_DAY`). Así no se agota la cuota gratuita de Groq. Las respuestas
+  directas con datos no cuentan.
+
 ## Rendimiento con modelos locales (CPU)
 
 En un portátil sin GPU compatible el modelo corre en el procesador, así que cada
