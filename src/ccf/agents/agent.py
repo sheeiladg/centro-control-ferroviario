@@ -87,6 +87,7 @@ class AgentResult:
     sources: list[str] = field(default_factory=list)
     blocked: bool = False
     direct: bool = False  # True = respondida con las herramientas, sin el modelo de IA
+    ubicaciones: list[dict] = field(default_factory=list)  # trenes para el minimapa del chat
 
 
 class Agent:
@@ -138,7 +139,7 @@ class Agent:
             calls = getattr(msg, "tool_calls", None) or []
             if not calls:
                 answer = clean_output(msg.content, self.tools.cited)
-                yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited))}
+                yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited), ubicaciones=list(self.tools.located))}
                 return
             yield {"type": "reset"}  # lo que se haya escrito era un paso intermedio, no la respuesta
             messages.append({"role": "assistant", "content": msg.content or "",
@@ -169,7 +170,7 @@ class Agent:
             answer = clean_output(msg.content, self.tools.cited)
         else:
             answer = "He alcanzado el límite de pasos sin una respuesta clara. Reformula la pregunta, por favor."
-        yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited))}
+        yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited), ubicaciones=list(self.tools.located))}
 
     def _chat(self, messages: list[dict], schemas: list[dict], force_answer: bool = False) -> Iterator[tuple[str, object]]:
         """Usa streaming si el modelo lo ofrece; si no (p. ej. el modelo simulado de las pruebas), una llamada normal."""
@@ -201,17 +202,17 @@ class Agent:
             return {"error": f"Fallo interno: {exc}"}
 
 
-def fast_result(tools: NetworkTools, question: str) -> AgentResult | None:
+def fast_result(tools: NetworkTools, question: str, history: list[dict] | None = None) -> AgentResult | None:
     """Respuesta directa con las herramientas (sin modelo) si la pregunta es una consulta de datos habitual."""
     if not get_settings().fast_answers or not check_input(question).allowed:
         return None  # las preguntas bloqueadas las gestiona el agente con su mensaje habitual
-    found = quick_answer(tools, question)
+    found = quick_answer(tools, question, history)
     if found is None:
         return None
     answer, used = found
     for name in used:
         metrics.AGENT_TOOL_CALLS.labels(name).inc()
-    return AgentResult(answer, used, [], direct=True)
+    return AgentResult(answer, used, [], direct=True, ubicaciones=list(tools.located))
 
 
 def network_assistant(llm: LLM, tools: NetworkTools) -> Agent:

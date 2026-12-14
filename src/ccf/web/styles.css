@@ -333,3 +333,12 @@ svg.spark { margin-left: auto; width: 120px; height: 38px; stroke: none; }
 }
 .view .left, .view .kpis, .view .mapcard, .view .bottom { grid-area: auto; }
 .kpi-k { white-space: nowrap; }
+
+/* Minimapa en las respuestas del chat */
+.minimap { width: 100%; min-width: 320px; height: 190px; margin-top: 10px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); cursor: pointer; position: relative; }
+.mm-pin { display: flex; align-items: center; gap: 6px; pointer-events: none; }
+.mm-dot { width: 14px; height: 14px; border-radius: 50%; background: var(--c); border: 2px solid #fff; box-shadow: 0 0 0 0 var(--c); animation: mmpulse 1.6s ease-out infinite; }
+.mm-lbl { background: rgba(8,11,22,.9); border: 1px solid var(--c); color: #fff; font: 600 11.5px Inter, sans-serif; padding: 2px 7px; border-radius: 6px; white-space: nowrap; }
+.mm-city { color: #c9cde0; font: 500 10.5px Inter, sans-serif; text-shadow: 0 1px 3px #000; pointer-events: none; white-space: nowrap; }
+.mm-city::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: #a78bfa; margin-right: 4px; vertical-align: 1px; }
+@keyframes mmpulse { 0% { box-shadow: 0 0 0 0 var(--c); } 70% { box-shadow: 0 0 0 14px rgba(0,0,0,0); } 100% { box-shadow: 0 0 0 0 rgba(0,0,0,0); } }

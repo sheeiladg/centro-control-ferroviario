@@ -68,11 +68,9 @@ function tick() {
 tick(); setInterval(tick, 1000);
 
 // ---------------------------------------------------------------- mapa
-const map = new maplibregl.Map({
-  container: "map", center: [-3.6, 40.1], zoom: 5.35, attributionControl: false,
-  // Mapa base propio, sin servicios externos ni claves: países de Natural Earth (dominio público)
-  // y provincias de España, servidos por la propia API. Funciona también sin Internet.
-  style: {
+// Mapa base propio, sin servicios externos ni claves: países de Natural Earth (dominio público),
+// provincias de España y la red ferroviaria, servidos por la propia API. Funciona también sin Internet.
+const baseStyle = () => ({
     version: 8,
     sources: {
       paises: { type: "geojson", data: "paises.geojson" },
@@ -91,7 +89,10 @@ const map = new maplibregl.Map({
       { id: "red-pri", type: "line", source: "red", filter: ["get", "principal"],
         paint: { "line-color": "#6d5bd0", "line-width": ["interpolate", ["linear"], ["zoom"], 5, 1.1, 9, 2.4], "line-opacity": 0.85 } },
     ],
-  },
+  });
+const map = new maplibregl.Map({
+  container: "map", center: [-3.6, 40.1], zoom: 5.35, attributionControl: false,
+  style: baseStyle(),
 });
 map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
 
@@ -516,9 +517,44 @@ async function runAgent(path, body, q) {
   const tools = res.direct ? ["respuesta directa con datos, sin modelo", ...(res.tools_used || [])] : res.tools_used;
   // El chat muestra texto plano: quitamos las marcas de negrita de Markdown que a veces añade el modelo
   const plain = res.answer.replace(/\n*Fuentes: .*$/s, "").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#+\s*/gm, "");
-  addMsg("bot", plain, res.sources, tools, res.elapsed);
+  const msg = addMsg("bot", plain, res.sources, tools, res.elapsed);
+  if (res.ubicaciones?.length) miniMap(msg.querySelector(".bubble"), res.ubicaciones);
   renderLastSources(res.sources || []);
   if (q) state.chat.push({ role: "user", content: q }, { role: "assistant", content: res.answer });
+}
+
+// Minimapa dentro de la respuesta del chat, con el tren (o los trenes) resaltado
+function miniMap(bubble, trains) {
+  const box = document.createElement("div");
+  box.className = "minimap";
+  bubble.insertBefore(box, bubble.querySelector(".tools") || null);
+  const mm = new maplibregl.Map({ container: box, style: baseStyle(), interactive: false, attributionControl: false,
+    center: [trains[0].lon, trains[0].lat], zoom: 6.6 });
+  trains.forEach((t) => {
+    const el = document.createElement("div");
+    el.className = "mm-pin";
+    el.style.setProperty("--c", COLORS[level(t.retraso_min)]);
+    el.innerHTML = `<span class="mm-dot"></span><span class="mm-lbl">${esc(t.producto)} ${esc(t.codigo)}</span>`;
+    new maplibregl.Marker({ element: el, anchor: "left", offset: [-9, 0] }).setLngLat([t.lon, t.lat]).addTo(mm);
+  });
+  if (trains.length > 1) {
+    const b = new maplibregl.LngLatBounds();
+    trains.forEach((t) => b.extend([t.lon, t.lat]));
+    mm.fitBounds(b, { padding: 50, maxZoom: 8, duration: 0 });
+  }
+  // Ciudades de referencia, para situarse
+  CITIES.forEach(([name, lon, lat]) => {
+    const el = document.createElement("div");
+    el.className = "mm-city";
+    el.textContent = name;
+    new maplibregl.Marker({ element: el, anchor: "left", offset: [-3, 0] }).setLngLat([lon, lat]).addTo(mm);
+  });
+  // Al pulsar el minimapa se abre el mapa grande centrado en el tren
+  box.title = "Ver en el mapa grande";
+  box.addEventListener("click", () => {
+    showView("monitor");
+    map.flyTo({ center: [trains[0].lon, trains[0].lat], zoom: 9 });
+  });
 }
 
 function rememberQuestion(q) {

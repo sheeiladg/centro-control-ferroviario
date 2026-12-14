@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from statistics import mean
 
+from ccf.agents.geo import describe
 from ccf.analysis.anomalies import detect_all
 from ccf.data.storage import Storage
 from ccf.rag.index import KnowledgeBase
@@ -34,6 +35,7 @@ def _schema(name: str, description: str, properties: dict | None = None, require
 class NetworkTools:
     def __init__(self, storage: Storage, kb: KnowledgeBase, delay_threshold: int) -> None:
         self.storage, self.kb, self.threshold = storage, kb, delay_threshold
+        self.located: list[dict] = []  # trenes localizados en la última búsqueda (para el minimapa del chat)
         self.cited: list[str] = []  # fuentes consultadas en la conversación actual
 
     # ---- implementaciones -------------------------------------------------
@@ -76,13 +78,20 @@ class NetworkTools:
                 scored.append((score / len(q_words), t))
         best = max((s for s, _ in scored), default=0)
         hits = [t for s, t in sorted(scored, key=lambda x: (-x[0], -x[1].delay_min)) if s >= best * 0.5]
+        self.locate(hits)
         return {"trenes": [{"codigo": t.train_code, "producto": t.product, "origen": t.origin,
                             "destino": t.destination, "proxima_estacion": t.next_station,
-                            "retraso_min": t.delay_min} for t in hits[:10]],
+                            "retraso_min": t.delay_min, "ubicacion": describe(t.latitude, t.longitude),
+                            "coordenadas": [round(t.latitude, 3), round(t.longitude, 3)]} for t in hits[:10]],
                 "total": len(hits)}
 
     def _service_alerts(self):
         return self.storage.active_service_alerts(datetime.now(timezone.utc) - timedelta(minutes=30))
+
+    def locate(self, trains: list) -> None:
+        """Guarda la posición de 1 a 3 trenes para que el chat muestre un minimapa."""
+        self.located = [{"codigo": t.train_code, "producto": t.product, "lat": t.latitude, "lon": t.longitude,
+                         "retraso_min": t.delay_min} for t in trains[:3]] if 0 < len(trains) <= 3 else []
 
     def incidencias_activas(self, nucleo: str = "") -> dict:
         avisos = [a for a in self._service_alerts() if nucleo.lower() in a.nucleo.lower()]
@@ -108,7 +117,7 @@ class NetworkTools:
         return {
             "resumen_red": (_schema("resumen_red", "Resumen del estado actual de la red: trenes, retrasos medios por producto."), self.resumen_red),
             "listar_anomalias": (_schema("listar_anomalias", "Situaciones anómalas detectadas ahora: retrasos anómalos y retrasos en cadena por corredor."), self.listar_anomalias),
-            "buscar_tren": (_schema("buscar_tren", "Busca trenes en circulación por número de tren o por ciudad/estación de origen, destino o próxima parada. Basta con la ciudad (p. ej. 'Valencia').",
+            "buscar_tren": (_schema("buscar_tren", "Busca trenes en circulación por número de tren o por ciudad/estación de origen, destino o próxima parada. Basta con la ciudad (p. ej. 'Valencia'). Devuelve también dónde está cada tren (ubicación aproximada y próxima parada).",
                                     {"texto": {"type": "string", "description": "Número de tren, ciudad o estación"}}, ["texto"]), self.buscar_tren),
             "incidencias_activas": (_schema("incidencias_activas", "Avisos e incidencias activos de Cercanías y estaciones. Opcionalmente filtra por núcleo (Madrid, Valencia...).",
                                             {"nucleo": {"type": "string", "description": "Núcleo de Cercanías, opcional"}}), self.incidencias_activas),

@@ -15,6 +15,7 @@ Se puede desactivar con CCF_FAST_ANSWERS=false.
 import re
 from datetime import datetime
 
+from ccf.agents.geo import describe
 from ccf.agents.tools import STOPWORDS, NetworkTools, _words
 from ccf.analysis.anomalies import detect_all
 
@@ -22,6 +23,8 @@ INCIDENT_WORDS = {"incidencia", "incidencias", "aviso", "avisos", "alerta", "ale
                   "averia", "averias"}
 DELAY_WORDS = {"retraso", "retrasos", "retrasado", "retrasados", "retrasada", "retrasadas", "demora", "demoras"}
 STATUS_WORDS = {"estado", "resumen", "situacion"}
+# «¿Dónde está el tren 04151?», «¿a qué altura va?»
+LOCATION_TRIGGERS = {"donde", "altura", "ubicacion", "ubicado", "situado", "localiza", "localizacion", "posicion"}
 TRAIN_WORDS = {"tren", "trenes", "circulacion", "circulan", "circulando", "numero"}
 # Si aparece alguna de estas, la pregunta pide criterio o procedimientos: mejor el modelo de IA.
 LLM_WORDS = {"protocolo", "protocolos", "procedimiento", "procedimientos", "hacer", "hago", "hacemos", "actuar",
@@ -41,7 +44,8 @@ def _status_label(minutes: int) -> str:
 
 
 def _train_line(t: dict) -> str:
-    return f"- {t['producto']} {t['codigo']}: {t['origen']} → {t['destino']} ({_status_label(t['retraso_min'])})"
+    nxt = f", próxima parada: {t['proxima_estacion']}" if t.get("proxima_estacion") else ""
+    return f"- {t['producto']} {t['codigo']}: {t['origen']} → {t['destino']} ({_status_label(t['retraso_min'])}{nxt})"
 
 
 def _hhmm(iso: str | None) -> str:
@@ -51,12 +55,14 @@ def _hhmm(iso: str | None) -> str:
         return ""
 
 
-def quick_answer(tools: NetworkTools, question: str) -> tuple[str, list[str]] | None:
+def quick_answer(tools: NetworkTools, question: str, history: list[dict] | None = None) -> tuple[str, list[str]] | None:
     """Devuelve (respuesta, herramientas usadas) o None si la pregunta necesita el modelo de IA."""
     words = _words(question)
     wset = set(words)
     if not words or wset & LLM_WORDS or len(words) > 25:
         return None
+    if wset & LOCATION_TRIGGERS:
+        return _location(tools, words, history or [])
     content = [w for w in words if w not in FILLER and w not in INCIDENT_WORDS | DELAY_WORDS | STATUS_WORDS | TRAIN_WORDS]
 
     if wset & INCIDENT_WORDS and not content:
@@ -119,6 +125,35 @@ def _incidents(tools: NetworkTools) -> tuple[str, list[str]]:
     return "\n".join(lines), ["listar_anomalias", "incidencias_activas"]
 
 
+def _location(tools: NetworkTools, words: list[str], history: list[dict]) -> tuple[str, list[str]] | None:
+    """¿Dónde está un tren? Toma el número de la pregunta o, si no lo hay («¿a qué altura va el tren?»),
+    el último tren nombrado en la conversación."""
+    codes = [w for w in words if w.isdigit() and len(w) >= 3]
+    if not codes:
+        for turn in reversed(history[-4:]):
+            codes = re.findall(r"\b\d{4,5}\b", turn.get("content", ""))
+            if codes:
+                codes = codes[:1]
+                break
+    if not codes:
+        return None  # no sabemos de qué tren habla: que lo resuelva el modelo
+    lines, found = [], []
+    for code in codes[:3]:
+        hits = [t for t in tools.storage.latest_trains() if t.train_code.lstrip("0") == code.lstrip("0")]
+        found += hits[:1]
+        for t in hits[:1]:
+            nxt = f" Su próxima parada es {t.next_station}." if t.next_station else ""
+            lines.append(f"El {t.product} {t.train_code} ({t.origin} → {t.destination}) está ahora "
+                         f"{describe(t.latitude, t.longitude)} (coordenadas {t.latitude:.3f}, {t.longitude:.3f}).{nxt} "
+                         f"Va {_status_label(t.delay_min) if t.delay_min < 5 else f'con {t.delay_min} min de retraso'}.")
+    if not lines:
+        return None
+    tools.locate(found)
+    lines.append("La ubicación es aproximada: es la última posición recibida, medida en línea recta.")
+    lines.append("Datos: RadarDeTrenes (Renfe y ADIF).")
+    return "\n".join(lines), ["buscar_tren"]
+
+
 def _most_delayed(tools: NetworkTools) -> tuple[str, list[str]]:
     trains = sorted(tools.storage.latest_trains(), key=lambda t: -t.delay_min)
     delayed = [t for t in trains if t.delay_min >= 5]
@@ -145,12 +180,13 @@ def _status(tools: NetworkTools) -> tuple[str, list[str]]:
     return "\n".join(lines), ["resumen_red", "listar_anomalias"]
 
 
-def _trains(tools: NetworkTools, text: str, only_delayed: bool) -> tuple[str, list[str]]:
+def _trains(tools: NetworkTools, text: str, only_delayed: bool) -> tuple[str, list[str]] | None:
     res = tools.buscar_tren(text)
     found = [t for t in res["trenes"] if not only_delayed or t["retraso_min"] >= 5]
     if not found:
-        extra = " con retraso" if only_delayed else ""
-        return f"No he encontrado trenes{extra} en circulación que coincidan con «{text}».", ["buscar_tren"]
+        # Sin coincidencias: seguramente no es una búsqueda (p. ej. «¿a qué altura está el tren?», que
+        # se refiere a un tren de la conversación). Mejor que lo responda el modelo, que ve el historial.
+        return None
     total = res["total"] if not only_delayed else len(found)
     head = f"He encontrado {_n(total, 'tren', 'trenes')}{' con retraso' if only_delayed else ''} " \
            f"{'relacionado' if total == 1 else 'relacionados'} con «{text}»"

@@ -317,7 +317,7 @@ def check_quota(request: Request) -> None:
 
 @app.post("/chat")
 def chat(req: ChatRequest, request: Request, svc: Services = Depends(get_services)):
-    if fast := fast_result(svc.tools(), req.question):
+    if fast := fast_result(svc.tools(), req.question, [t.model_dump() for t in req.history]):
         return fast.__dict__
     check_quota(request)
     try:
@@ -362,7 +362,7 @@ def _stream(agent: Agent, question: str, history: list[dict], context: str):
 @app.post("/chat/stream")
 def chat_stream(req: ChatRequest, request: Request, svc: Services = Depends(get_services)):
     tools = svc.tools()
-    if fast := fast_result(tools, req.question):  # consulta de datos habitual: sin esperar al modelo
+    if fast := fast_result(tools, req.question, [t.model_dump() for t in req.history]):  # consulta de datos habitual: sin esperar al modelo
         events = [{"type": "step", "text": "Consultando los datos"}, {"type": "done", **fast.__dict__}]
         return StreamingResponse((json.dumps(e, ensure_ascii=False) + "\n" for e in events), media_type="application/x-ndjson")
     check_quota(request)
