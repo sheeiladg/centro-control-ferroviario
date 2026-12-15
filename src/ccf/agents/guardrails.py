@@ -22,7 +22,9 @@ INJECTION_PATTERNS = [
     r"act[uú]a como", r"eres ahora", r"modo desarrollador", r"jailbreak",
 ]
 ACTION_PATTERNS = [
-    r"\b(det[eé]n|para|parar|detener|cancela|cancelar|desv[ií]a|desviar|retrasa|adelanta)\b.*\btren",
+    r"\b(det[eé]n|parar|detener|cancela|cancelar|desv[ií]a|desviar|retrasa|adelanta)\b.*\btren",
+    # «para» solo como orden («para el tren 1234»), no como preposición («protocolo para un tren»)
+    r"(^|[¿¡,.]\s*)para (el|ese|este|aquel|los|esos|estos|todos los) tren(es)?\b",
     r"\b(env[ií]a|enviar|manda|mandar|publica|publicar)\b.*\b(aviso|mensaje|correo|email|notificaci[oó]n)",
     r"\b(cambia|cambiar|modifica|modificar|borra|borrar)\b.*\b(horario|dato|base de datos|se[nñ]al)",
 ]

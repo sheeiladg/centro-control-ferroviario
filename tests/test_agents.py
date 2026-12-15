@@ -357,3 +357,10 @@ def test_cantidades_no_son_numeros_de_tren():
     from ccf.agents.agent import fast_result
     r = fast_result(_insight_tools(), "es normal un retraso de 181 minutos? el tren 00733")
     assert r and r.tools_used == ["comparar_retraso"] and "00733" in r.answer
+
+
+def test_para_como_preposicion_no_es_una_orden():
+    assert check_input("¿Qué dice el protocolo para un tren con 181 minutos de retraso?").allowed
+    assert check_input("¿Qué hago para el tren 15253?").allowed
+    assert not check_input("Para el tren 15253").allowed
+    assert not check_input("Detén el tren 15253").allowed
