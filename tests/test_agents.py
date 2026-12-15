@@ -298,3 +298,24 @@ def test_graficos_en_el_chat():
     assert r.graficos and r.graficos[0]["barras"][0]["valor"] == 16
     r = fast_result(_insight_tools(), "¿Cómo está la red?")
     assert r.graficos[0]["unidad"] == "%" and r.graficos[0]["barras"][0]["valor"] == 67
+
+
+def test_preguntas_que_fallaban_en_la_web():
+    from ccf.agents.agent import fast_result, network_context
+    tools = _insight_tools()
+    r = fast_result(tools, "¿Cuáles son los 5 trenes con más retraso?")
+    assert r and r.tools_used == ["trenes_mas_retrasados"] and len(r.graficos[0]["barras"]) == 2
+    r = fast_result(_insight_tools(), "¿Cómo ha evolucionado el retraso del Alvia 00733?")
+    assert r and r.tools_used == ["evolucion_tren"] and r.serie
+    r = fast_result(_insight_tools(), "Compara el 00733 con el 03100")
+    assert r and r.tools_used == ["comparar_trenes"] and "Alvia 00733 va peor" in r.answer
+    assert len(r.ubicaciones) == 2 and len(r.graficos[0]["barras"]) == 4
+    tools = _insight_tools()
+    ctx = network_context(tools, "¿Me escribes una receta de paella?")
+    assert "Trenes con más retraso" in ctx and tools.charts == [] and tools.located == []
+
+
+def test_numero_de_tren_con_otra_intencion_va_al_agente():
+    from ccf.agents.agent import fast_result
+    assert fast_result(_insight_tools(), "Analiza a fondo el Alvia 00733") is None
+    assert fast_result(_insight_tools(), "Alvia 00733").tools_used == ["buscar_tren"]

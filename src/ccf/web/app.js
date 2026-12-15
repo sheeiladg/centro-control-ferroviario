@@ -252,7 +252,9 @@ function refPoint() {
   const h = state.history;
   if (h.length < 2) return null;
   const target = Date.now() - 3600e3;
-  return h.slice(0, -1).reduce((best, p) => (Math.abs(new Date(p.t + "Z") - target) < Math.abs(new Date(best.t + "Z") - target) ? p : best));
+  const best = h.slice(0, -1).reduce((b, p) => (Math.abs(new Date(p.t + "Z") - target) < Math.abs(new Date(b.t + "Z") - target) ? p : b));
+  // sin datos de hace aproximadamente 1 h (p. ej. justo después de un despliegue) no se compara
+  return Math.abs(new Date(best.t + "Z") - target) <= 15 * 60e3 ? best : null;
 }
 function signed(v, d, unit) { return `${v >= 0 ? "+" : "−"}${fmt(Math.abs(v), d)}${unit}`; }
 

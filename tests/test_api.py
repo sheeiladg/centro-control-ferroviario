@@ -133,3 +133,19 @@ def test_limite_de_preguntas_a_la_ia(monkeypatch):
     except HTTPException as exc:
         assert exc.status_code == 429
     main._QUOTA.update(day=None, today=0, ip={})
+
+
+def test_si_la_ia_falla_responde_con_los_datos():
+    class BrokenLLM:
+        def chat(self, messages, tools=None):
+            raise RuntimeError("429 rate limit")
+    svc = services()
+    svc.llm = BrokenLLM()
+    app.dependency_overrides[get_services] = lambda: svc
+    try:
+        # «por la lluvia» hace que no sea una consulta clara: va a la IA, que falla, y entra el plan B
+        lines = client.post("/chat/stream", json={"question": "¿Qué trenes van con más retraso por culpa de la lluvia?"}).text
+        done = [json.loads(x) for x in lines.splitlines() if x][-1]
+        assert done["type"] == "done" and done["answer"].startswith("La IA no está disponible")
+    finally:
+        app.dependency_overrides[get_services] = lambda: SVC

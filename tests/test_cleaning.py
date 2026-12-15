@@ -36,3 +36,12 @@ def test_dates_without_timezone_are_treated_as_utc():
     assert _parse_dt("2026-12-13T18:50:00").tzinfo == timezone.utc
     assert _parse_dt("2026-12-13T18:50:00Z").tzinfo is not None
     assert _parse_dt("no es una fecha") is None
+
+
+def test_fechas_en_hora_espanola_sin_zona_no_quedan_en_el_futuro():
+    from datetime import datetime, timezone
+
+    from ccf.data.cleaning import _fix_clock
+    now = datetime(2026, 12, 14, 16, 0, tzinfo=timezone.utc)
+    assert _fix_clock(datetime(2026, 12, 14, 17, 0, 30, tzinfo=timezone.utc), now).hour == 16
+    assert _fix_clock(datetime(2026, 12, 14, 16, 5, tzinfo=timezone.utc), now).minute == 5

@@ -1,6 +1,6 @@
 # Centro de control ferroviario con IA agéntica
 
-**Demo en directo: [centro-control-ferroviario.onrender.com](https://centro-control-ferroviario.onrender.com)**
+**🔗 Demo en directo: [centro-control-ferroviario.onrender.com](https://centro-control-ferroviario.onrender.com)**
 
 Panel de control de la red ferroviaria española en tiempo real con un asistente de IA. Muestra dónde está
 cada tren y cuánto retraso lleva, detecta situaciones anómalas y responde preguntas en lenguaje natural
@@ -75,7 +75,7 @@ Renfe Data ────┘                                       │
 | **Datos** | Descarga cada minuto la posición y el retraso de los trenes y los avisos de Cercanías, los limpia y los guarda en SQLite | `src/ccf/data/` |
 | **Detección** | Tres detectores explicables: retraso anómalo respecto a los trenes del mismo tipo (puntuación z robusta), retrasos en cadena en un corredor e incidencias que afectan a varias líneas | `src/ccf/analysis/` |
 | **RAG** | Protocolos troceados por apartados, búsqueda semántica con vectores (o BM25 sin modelo de vectores) y cita del documento y apartado | `src/ccf/rag/`, `docs/protocolos/` |
-| **Agentes** | Asistente de operaciones y analista de alertas, con 9 herramientas de solo lectura y guardrails | `src/ccf/agents/` |
+| **Agentes** | Asistente de operaciones y analista de alertas, con 11 herramientas de solo lectura y guardrails | `src/ccf/agents/` |
 | **API** | FastAPI: datos, histórico, RAG, chat en streaming y métricas | `src/ccf/api/` |
 | **Panel** | HTML, CSS y JavaScript con MapLibre GL, servido por la propia API | `src/ccf/web/` |
 | **Monitorización** | Métricas del sistema, del modelo y del dato con Prometheus y Grafana | `monitoring/` |
@@ -90,17 +90,26 @@ lectura: consultan datos, pero no pueden cambiar nada.
 |---|---|
 | `resumen_red` | Estado general: trenes, retrasos y retraso medio por tipo de servicio |
 | `listar_anomalias` | Situaciones anómalas detectadas ahora |
+| `trenes_mas_retrasados` | Los N trenes con más retraso ahora mismo |
 | `buscar_tren` | Trenes por número, ciudad o estación, con su ubicación y próxima parada |
 | `incidencias_activas` | Avisos de Cercanías y de estaciones |
 | `evolucion_tren` | Si un tren recupera o pierde tiempo en las últimas 2 horas |
 | `comparar_retraso` | Si el retraso de un tren es normal respecto a su tipo y su corredor |
+| `comparar_trenes` | Compara dos trenes concretos: cuál va peor y si su retraso es normal |
 | `trenes_cercanos` | Trenes a menos de 30 km, para distinguir un retraso aislado de uno propagado |
 | `estado_ciudad` | Situación de una ciudad o estación |
 | `buscar_protocolo` | Búsqueda en los protocolos de actuación (RAG) |
 
-Las preguntas de datos más habituales se responden directamente con estas herramientas, sin esperar al
-modelo, y aparecen en el chat en menos de un segundo. Las preguntas que necesitan criterio, explicación o
-procedimientos pasan por el modelo de lenguaje.
+Las preguntas se reparten así:
+
+1. **Respuesta directa.** Si la pregunta es una consulta de datos clara y se entienden todas sus palabras
+   (*«¿Dónde está el tren 04151?»*, *«Compara el 15253 con el 77732»*), se responde con estas herramientas
+   sin esperar al modelo, en menos de un segundo.
+2. **Agente con el modelo de lenguaje.** Si queda alguna palabra que no encaja (*«¿El 15253 recupera más
+   rápido que el 77732?»*) o la pregunta pide criterio, explicación o procedimientos, la responde el modelo,
+   que elige las herramientas. Sus resultados también se muestran con mapa y gráficos.
+3. **Plan B.** Si el modelo no está disponible o se ha agotado la cuota gratuita, el chat responde con los
+   datos que puede y lo indica.
 
 ### Guardrails
 

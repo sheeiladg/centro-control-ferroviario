@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from ccf import metrics
-from ccf.agents.fastpath import LLM_WORDS, quick_answer
+from ccf.agents.fastpath import KNOWN, LLM_WORDS, quick_answer
 from ccf.agents.guardrails import check_input, clean_output
 from ccf.agents.tools import NetworkTools, _words
 from ccf.analysis.anomalies import Anomaly
@@ -35,6 +35,11 @@ Reglas obligatorias:
 - Tus recomendaciones son orientativas: la decisión final es siempre de la persona operadora.
 - Responde en español, de forma breve y clara, en frases y, si hace falta, listas con guiones. No uses tablas.
 - No repitas una herramienta con los mismos datos: si ya tienes el resultado, responde con él.
+- Si preguntan por un tren concreto, por comparar trenes, por cómo evoluciona un retraso, por los trenes de alrededor,
+  por una ciudad o por los trenes más retrasados, usa la herramienta específica (buscar_tren, comparar_retraso,
+  comparar_trenes, evolucion_tren, trenes_cercanos, estado_ciudad, trenes_mas_retrasados) aunque el resumen ya
+  traiga datos: el panel muestra su resultado con mapa y gráficos.
+- Si la pregunta se refiere a «ese tren», «el anterior» o similar, usa el número de tren que salió en la conversación.
 """
 
 ASSISTANT_PROMPT = "Eres el asistente del centro de control ferroviario. Ayudas a la persona operadora a entender el estado de la red." + BASE_RULES
@@ -50,6 +55,8 @@ STEP_LABELS = {
     "buscar_tren": "Buscando el tren",
     "incidencias_activas": "Consultando incidencias y avisos",
     "buscar_protocolo": "Buscando en los procedimientos",
+    "trenes_mas_retrasados": "Buscando los trenes con más retraso",
+    "comparar_trenes": "Comparando los dos trenes",
 }
 
 
@@ -210,14 +217,21 @@ class Agent:
             return {"error": f"Fallo interno: {exc}"}
 
 
-def fast_result(tools: NetworkTools, question: str, history: list[dict] | None = None) -> AgentResult | None:
-    """Respuesta directa con las herramientas (sin modelo) si la pregunta es una consulta de datos habitual."""
-    if not get_settings().fast_answers or not check_input(question).allowed:
+def fast_result(tools: NetworkTools, question: str, history: list[dict] | None = None,
+                fallback: bool = False) -> AgentResult | None:
+    """Respuesta directa con las herramientas (sin modelo) si la pregunta es una consulta de datos clara.
+    Con fallback=True es el plan B cuando el modelo falla o se agota la cuota: responde lo que pueda."""
+    if not (get_settings().fast_answers or fallback) or not check_input(question).allowed:
         return None  # las preguntas bloqueadas las gestiona el agente con su mensaje habitual
-    found = quick_answer(tools, question, history)
+    found = quick_answer(tools, question, history, strict=not fallback)
+    if found is None and fallback:  # plan B: se queda con las palabras que entiende («... por la lluvia» → sin «lluvia»)
+        known = " ".join(w for w in _words(question) if w in KNOWN or w.isdigit())
+        found = quick_answer(tools, known, history, strict=False) if known else None
     if found is None:
         return None
     answer, used = found
+    if fallback:
+        answer = "La IA no está disponible en este momento, así que te respondo directamente con los datos:\n" + answer
     for name in used:
         metrics.AGENT_TOOL_CALLS.labels(name).inc()
     return AgentResult(answer, used, [], direct=True, ubicaciones=list(tools.located), serie=tools.series,
@@ -231,7 +245,7 @@ def network_assistant(llm: LLM, tools: NetworkTools) -> Agent:
 def alert_analyst(llm: LLM, tools: NetworkTools) -> Agent:
     return Agent(llm, tools, ANALYST_PROMPT,
                  allowed_tools=["buscar_protocolo", "buscar_tren", "incidencias_activas", "trenes_cercanos",
-                                "evolucion_tren", "comparar_retraso"])
+                                "evolucion_tren", "comparar_retraso", "trenes_mas_retrasados"])
 
 
 def anomaly_question(anomaly: Anomaly) -> str:
@@ -256,10 +270,16 @@ def network_context(tools: NetworkTools, question: str = "") -> str:
     resumen = tools.resumen_red()
     if "error" not in resumen:
         anomalias = tools.listar_anomalias()
+        top = tools.trenes_mas_retrasados(5)["mas_retrasados"]
         lineas = [f"Datos de {resumen['datos_de']}: {resumen['trenes_en_circulacion']} trenes, "
                   f"{resumen['trenes_con_retraso_relevante']} con retraso relevante, retraso medio {resumen['retraso_medio_min']} min."]
         lineas += [f"- {a['gravedad']}: {a['titulo']}. {a['detalle']}" for a in anomalias["anomalias"][:3]]
+        if top:
+            lineas.append("Trenes con más retraso: " + "; ".join(
+                f"{t['producto']} {t['codigo']} {t['recorrido']} +{t['retraso_min']} min" for t in top))
         partes.append("Estado actual de la red (ya consultado):\n" + "\n".join(lineas))
+    # El contexto precargado no debe dejar gráficos ni mapas: solo los ponen las herramientas que use el agente
+    tools.charts, tools.located, tools.suggested = [], [], []
     # Los fragmentos de protocolo solo se añaden cuando la pregunta pide criterio o procedimientos
     # (o es una anomalía a analizar): menos texto que leer = respuesta antes.
     words = set(_words(question))

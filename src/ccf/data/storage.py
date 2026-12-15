@@ -120,7 +120,7 @@ class Storage:
     def save_snapshot(self, snap: FleetSnapshot) -> None:
         rows = [(t.id, t.train_code, t.type.value, t.product, t.corridor, t.line, t.origin,
                  t.destination, t.next_station, t.latitude, t.longitude, t.delay_min,
-                 t.speed_kmh, t.observed_at.isoformat()) for t in snap.trains]
+                 t.speed_kmh, t.observed_at.astimezone(timezone.utc).isoformat()) for t in snap.trains]
         with self._tx() as c:
             c.executemany("INSERT OR REPLACE INTO train_obs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
             c.executemany("""INSERT INTO train_latest VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -210,6 +210,10 @@ class Storage:
                       SUM(delay_min >= ?) AS retrasados, SUM(delay_min < 5) AS puntuales
                FROM train_obs WHERE observed_at >= ? GROUP BY minuto ORDER BY minuto""",
             (threshold, since.isoformat()))
+        # Los minutos con muy pocos trenes (restos de otra ingesta) darían picos falsos en la gráfica
+        if rows:
+            typical = sorted(r["trenes"] for r in rows)[len(rows) // 2]
+            rows = [r for r in rows if r["trenes"] >= typical * 0.2]
         return [{"t": r["minuto"], "trenes": r["trenes"], "retraso_medio": round(r["retraso_medio"], 2),
                  "pct_retrasados": round(100 * r["retrasados"] / r["trenes"], 1),
                  "pct_puntuales": round(100 * r["puntuales"] / r["trenes"], 1)} for r in rows]

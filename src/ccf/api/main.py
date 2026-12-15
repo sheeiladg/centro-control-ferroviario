@@ -349,8 +349,9 @@ def explain(req: ExplainRequest, request: Request, svc: Services = Depends(get_s
     return res.__dict__
 
 
-def _stream(agent: Agent, question: str, history: list[dict], context: str):
-    """Convierte los eventos del agente en líneas JSON (NDJSON) que el panel lee según llegan."""
+def _stream(agent: Agent, question: str, history: list[dict], context: str, fallback=None):
+    """Convierte los eventos del agente en líneas JSON (NDJSON) que el panel lee según llegan.
+    Si el modelo falla (p. ej. se agota la cuota gratuita), «fallback» da una respuesta directa con los datos."""
     def gen():
         try:
             for ev in agent.run_stream(question, history, context):
@@ -359,6 +360,10 @@ def _stream(agent: Agent, question: str, history: list[dict], context: str):
                 yield json.dumps(ev, ensure_ascii=False) + "\n"
         except Exception as exc:  # el error se comunica al panel; la API sigue en pie
             log.exception("Error en el agente")
+            if fallback and (plan_b := fallback()):
+                yield json.dumps({"type": "reset"}) + "\n"
+                yield json.dumps({"type": "done", **plan_b.__dict__}, ensure_ascii=False) + "\n"
+                return
             yield json.dumps({"type": "error", "text": llm_error_text(exc)}, ensure_ascii=False) + "\n"
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 
@@ -369,14 +374,26 @@ def chat_stream(req: ChatRequest, request: Request, svc: Services = Depends(get_
     if fast := fast_result(tools, req.question, [t.model_dump() for t in req.history]):  # consulta de datos habitual: sin esperar al modelo
         events = [{"type": "step", "text": "Consultando los datos"}, {"type": "done", **fast.__dict__}]
         return StreamingResponse((json.dumps(e, ensure_ascii=False) + "\n" for e in events), media_type="application/x-ndjson")
-    check_quota(request)
+    history = [t.model_dump() for t in req.history]
+
+    def plan_b():
+        return fast_result(svc.tools(), req.question, history, fallback=True)
+
+    try:
+        check_quota(request)
+    except HTTPException:  # límite de preguntas a la IA: si es una consulta de datos, se responde igual
+        if res := plan_b():
+            events = [{"type": "done", **res.__dict__}]
+            return StreamingResponse((json.dumps(e, ensure_ascii=False) + "\n" for e in events),
+                                     media_type="application/x-ndjson")
+        raise
     agent = network_assistant(svc.llm, tools)
     try:
         context = network_context(tools, req.question)
     except Exception:  # p. ej. Ollama no responde al calcular el embedding: seguimos sin protocolos precargados
         log.exception("No se pudo preparar el contexto")
         context = ""
-    return _stream(agent, req.question, [t.model_dump() for t in req.history], context)
+    return _stream(agent, req.question, history, context, fallback=plan_b)
 
 
 @app.post("/anomalies/explain/stream")

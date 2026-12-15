@@ -65,6 +65,18 @@ class NetworkTools:
                              for p, d in top},
         }
 
+    def trenes_mas_retrasados(self, n: int = 5) -> dict:
+        n = max(1, min(int(n or 5), 15))
+        trains = sorted(self.storage.latest_trains(), key=lambda t: -t.delay_min)
+        delayed = [t for t in trains if t.delay_min >= 5]
+        top = delayed[:n]
+        self.train_bars(top, f"Los {len(top)} trenes con más retraso ahora (min)" if len(top) > 1
+                        else "El tren con más retraso ahora (min)")
+        self.locate(top, principal=set(), max_n=15) if len(top) > 1 else self.locate(top)
+        return {"trenes_con_retraso": len(delayed), "mas_retrasados": [
+            {"codigo": t.train_code, "producto": t.product, "recorrido": f"{t.origin} → {t.destination}",
+             "retraso_min": t.delay_min, "ubicacion": describe(t.latitude, t.longitude)} for t in top]}
+
     def listar_anomalias(self) -> dict:
         found = detect_all(self.storage.latest_trains(), self.threshold, self._service_alerts())
         return {"anomalias": [{"tipo": a.kind, "gravedad": a.severity, "titulo": a.title, "detalle": a.detail}
@@ -88,7 +100,7 @@ class NetworkTools:
         best = max((s for s, _ in scored), default=0)
         hits = [t for s, t in sorted(scored, key=lambda x: (-x[0], -x[1].delay_min)) if s >= best * 0.5]
         self.locate(hits)
-        return {"trenes": [{"codigo": t.train_code, "producto": t.product, "origen": t.origin,
+        return {"coincidencia": round(min(best, 10.0), 2), "trenes": [{"codigo": t.train_code, "producto": t.product, "origen": t.origin,
                             "destino": t.destination, "proxima_estacion": t.next_station,
                             "retraso_min": t.delay_min, "ubicacion": describe(t.latitude, t.longitude),
                             "coordenadas": [round(t.latitude, 3), round(t.longitude, 3)]} for t in hits[:10]],
@@ -190,6 +202,38 @@ class NetworkTools:
             self.add_bars(f"Retraso del {t.product} {t.train_code} comparado (min)", bars, umbral=True)
         return out
 
+    def comparar_trenes(self, codigo_a: str, codigo_b: str) -> dict:
+        found = [(c, self._find(c)) for c in (codigo_a, codigo_b)]
+        missing = [c for c, t in found if t is None]
+        if missing:
+            return {"error": f"No encuentro en circulación: {', '.join(missing)}."}
+        a, b = found[0][1], found[1][1]
+        trains = self.storage.latest_trains()
+
+        def info(t):
+            peers = [x.delay_min for x in trains if x.product == t.product and x.id != t.id]
+            out = {"tren": f"{t.product} {t.train_code}", "recorrido": f"{t.origin} → {t.destination}",
+                   "retraso_min": t.delay_min, "ubicacion": describe(t.latitude, t.longitude)}
+            if len(peers) >= 3:
+                z = robust_z(t.delay_min, peers)
+                out.update(mediana_mismo_tipo_min=median(peers),
+                           valoracion="habitual" if z < 1.5 else "algo peor de lo habitual" if z < 3.5 else "anómalo")
+            return out
+
+        ia, ib = info(a), info(b)
+        bars = []
+        for t, i in ((a, ia), (b, ib)):
+            bars.append({"etiqueta": i["tren"], "valor": t.delay_min, "nivel": self.level(t.delay_min)})
+            if "mediana_mismo_tipo_min" in i:
+                bars.append({"etiqueta": f"Habitual en {t.product}", "valor": i["mediana_mismo_tipo_min"], "nivel": "ref"})
+        self.add_bars(f"{ia['tren']} frente a {ib['tren']} (min)", bars, umbral=True)
+        self.locate([a, b])
+        self.suggested = []
+        diff = a.delay_min - b.delay_min
+        return {"tren_a": ia, "tren_b": ib, "diferencia_min": abs(diff),
+                "mas_retrasado": ia["tren"] if diff > 0 else ib["tren"] if diff < 0 else "ninguno (mismo retraso)",
+                "distancia_entre_ellos_km": round(distance_km(a.latitude, a.longitude, b.latitude, b.longitude))}
+
     def trenes_cercanos(self, codigo: str, radio_km: float = 30) -> dict:
         t = self._find(codigo)
         if t is None:
@@ -266,6 +310,12 @@ class NetworkTools:
             "listar_anomalias": (_schema("listar_anomalias", "Situaciones anómalas detectadas ahora: retrasos anómalos y retrasos en cadena por corredor."), self.listar_anomalias),
             "buscar_tren": (_schema("buscar_tren", "Busca trenes en circulación por número de tren o por ciudad/estación de origen, destino o próxima parada. Basta con la ciudad (p. ej. 'Valencia'). Devuelve también dónde está cada tren (ubicación aproximada y próxima parada).",
                                     {"texto": {"type": "string", "description": "Número de tren, ciudad o estación"}}, ["texto"]), self.buscar_tren),
+            "trenes_mas_retrasados": (_schema("trenes_mas_retrasados", "Lista de los N trenes con más retraso ahora mismo, con su recorrido y ubicación.",
+                                              {"n": {"type": "integer", "description": "Cuántos trenes (por defecto 5)"}}), self.trenes_mas_retrasados),
+            "comparar_trenes": (_schema("comparar_trenes", "Compara dos trenes concretos entre sí: retraso de cada uno, cuál va peor y si su retraso es normal para su tipo.",
+                                        {"codigo_a": {"type": "string", "description": "Número del primer tren"},
+                                         "codigo_b": {"type": "string", "description": "Número del segundo tren"}},
+                                        ["codigo_a", "codigo_b"]), self.comparar_trenes),
             "incidencias_activas": (_schema("incidencias_activas", "Avisos e incidencias activos de Cercanías y estaciones. Opcionalmente filtra por núcleo (Madrid, Valencia...).",
                                             {"nucleo": {"type": "string", "description": "Núcleo de Cercanías, opcional"}}), self.incidencias_activas),
             "evolucion_tren": (_schema("evolucion_tren", "Cómo ha cambiado el retraso de un tren en las últimas 2 horas: si recupera o pierde tiempo.",

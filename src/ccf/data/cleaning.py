@@ -7,7 +7,7 @@ Reglas:
 - Los IDs duplicados se quedan con la observación más reciente.
 """
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from pydantic import ValidationError
 
@@ -26,6 +26,16 @@ def _parse_dt(value: str | None) -> datetime | None:
     # Algunas fechas llegan sin zona horaria. Las tratamos como UTC para no mezclar
     # fechas "con" y "sin" zona, que Python no permite comparar ni restar.
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _fix_clock(dt: datetime | None, now: datetime | None = None) -> datetime | None:
+    """Algunas fechas llegan en hora de España pero sin zona, y al leerlas como UTC quedan
+    una o dos horas «en el futuro». Si una fecha va 50 min o más por delante, se corrige en horas enteras."""
+    if dt is None:
+        return None
+    now = now or datetime.now(timezone.utc)
+    ahead = (dt - now).total_seconds() / 3600
+    return dt - timedelta(hours=round(ahead)) if ahead >= 50 / 60 else dt
 
 
 def station_names(raw: dict) -> dict[str, str]:
@@ -56,7 +66,7 @@ def clean_fleet(raw: dict, stations: dict[str, str] | None = None) -> FleetSnaps
     discarded = 0
     for t in raw.get("trains", []):
         delay = t.get("delayMinutes")
-        observed = _parse_dt(t.get("timestamp"))
+        observed = _fix_clock(_parse_dt(t.get("timestamp")))
         if t.get("stale") or delay is None or observed is None or abs(delay) > MAX_DELAY_MIN:
             discarded += 1
             continue
