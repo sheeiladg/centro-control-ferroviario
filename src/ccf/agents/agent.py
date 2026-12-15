@@ -13,6 +13,7 @@ Hay dos agentes, que comparten el bucle pero tienen distinto papel:
 """
 import json
 import logging
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
@@ -37,7 +38,8 @@ Reglas obligatorias:
 - No repitas una herramienta con los mismos datos: si ya tienes el resultado, responde con él.
 - Si preguntan por un tren concreto, por comparar trenes, por cómo evoluciona un retraso, por los trenes de alrededor,
   por una ciudad o por los trenes más retrasados, usa la herramienta específica (buscar_tren, comparar_retraso,
-  comparar_trenes, evolucion_tren, trenes_cercanos, estado_ciudad, trenes_mas_retrasados) aunque el resumen ya
+  comparar_trenes, evolucion_tren, trenes_cercanos, estado_ciudad, comparar_ciudades,
+  trenes_mas_retrasados con su filtro de tipo de servicio) aunque el resumen ya
   traiga datos: el panel muestra su resultado con mapa y gráficos.
 - Si la pregunta se refiere a «ese tren», «el anterior» o similar, usa el número de tren que salió en la conversación.
 """
@@ -57,7 +59,22 @@ STEP_LABELS = {
     "buscar_protocolo": "Buscando en los procedimientos",
     "trenes_mas_retrasados": "Buscando los trenes con más retraso",
     "comparar_trenes": "Comparando los dos trenes",
+    "comparar_ciudades": "Comparando las dos ciudades",
 }
+
+
+def _retry_wait(exc: Exception) -> float | None:
+    """Segundos de espera antes de reintentar, o None si no merece la pena (clave mal, modelo caído...)."""
+    name = type(exc).__name__
+    if name == "RateLimitError":
+        try:
+            wait = float(exc.response.headers.get("retry-after", "0"))
+        except (AttributeError, TypeError, ValueError):
+            wait = 0.0
+        return max(wait, 2.0) if wait <= 10 else None  # límite por minuto: se espera; por día, no
+    if name in ("APIError", "BadRequestError", "InternalServerError", "UnprocessableEntityError"):
+        return 0.5
+    return None
 
 
 class _ThinkFilter:
@@ -149,6 +166,9 @@ class Agent:
                 if kind == "token":
                     if text := filt.feed(value):
                         yield {"type": "token", "text": text}
+                elif kind == "reset":  # se repite la llamada: lo escrito hasta ahora no vale
+                    filt = _ThinkFilter()
+                    yield {"type": "reset"}
                 else:
                     msg = value
             calls = getattr(msg, "tool_calls", None) or []
@@ -177,6 +197,9 @@ class Agent:
                 if kind == "token":
                     if text := filt.feed(value):
                         yield {"type": "token", "text": text}
+                elif kind == "reset":  # se repite la llamada: lo escrito hasta ahora no vale
+                    filt = _ThinkFilter()
+                    yield {"type": "reset"}
                 else:
                     msg = value
         except Exception:
@@ -188,14 +211,30 @@ class Agent:
         yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited), **self.tools_extras())}
 
     def _chat(self, messages: list[dict], schemas: list[dict], force_answer: bool = False) -> Iterator[tuple[str, object]]:
-        """Usa streaming si el modelo lo ofrece; si no (p. ej. el modelo simulado de las pruebas), una llamada normal."""
-        if hasattr(self.llm, "chat_stream"):
-            if force_answer:
-                yield from self.llm.chat_stream(messages, tools=schemas, tool_choice="none")
-            else:
-                yield from self.llm.chat_stream(messages, tools=schemas)
-        else:
+        """Usa streaming si el modelo lo ofrece; si no (p. ej. el modelo simulado de las pruebas), una llamada normal.
+
+        Si el proveedor corta la respuesta con un error puntual (p. ej. Groq devuelve «tool_use_failed» cuando
+        el modelo escribe mal una llamada a herramienta, o un límite por minuto que se libera en segundos),
+        se repite UNA vez sin streaming antes de dar la pregunta por fallida."""
+        choice = "none" if force_answer else None
+        if not hasattr(self.llm, "chat_stream"):
             yield "message", self.llm.chat(messages, tools=schemas)
+            return
+        wrote = False
+        try:
+            for kind, value in self.llm.chat_stream(messages, tools=schemas, tool_choice=choice):
+                wrote = wrote or kind == "token"
+                yield kind, value
+            return
+        except Exception as exc:
+            wait = _retry_wait(exc)
+            if wait is None:
+                raise
+            log.warning("El modelo falló (%s: %s). Reintento en %.0f s sin streaming.", type(exc).__name__, exc, wait)
+            if wrote:
+                yield "reset", None
+            time.sleep(wait)
+        yield "message", self.llm.chat(messages, tools=schemas, tool_choice=choice)
 
     def _execute(self, name: str, raw_args: str) -> dict:
         if name not in self.registry:  # guardrail: herramienta no permitida
@@ -223,10 +262,18 @@ def fast_result(tools: NetworkTools, question: str, history: list[dict] | None =
     Con fallback=True es el plan B cuando el modelo falla o se agota la cuota: responde lo que pueda."""
     if not (get_settings().fast_answers or fallback) or not check_input(question).allowed:
         return None  # las preguntas bloqueadas las gestiona el agente con su mensaje habitual
-    found = quick_answer(tools, question, history, strict=not fallback)
-    if found is None and fallback:  # plan B: se queda con las palabras que entiende («... por la lluvia» → sin «lluvia»)
+    asks_protocol = fallback and bool(set(_words(question)) & LLM_WORDS)
+    found = None if asks_protocol else quick_answer(tools, question, history, strict=not fallback)
+    if found is None and fallback and not asks_protocol:  # plan B: se queda con las palabras que entiende («... por la lluvia» → sin «lluvia»)
         known = " ".join(w for w in _words(question) if w in KNOWN or w.isdigit())
         found = quick_answer(tools, known, history, strict=False) if known else None
+    if found is None and fallback:  # plan B para preguntas de protocolo: los fragmentos del RAG, con su cita
+        res = tools.buscar_protocolo(question)["resultados"]
+        if isinstance(res, list) and res:
+            text = "\n\n".join(f"Según {r['fuente']}:\n{r['texto'][:500]}" for r in res)
+            return AgentResult("La IA no está disponible en este momento. Esto es lo que dicen los procedimientos "
+                               "más relacionados con tu pregunta:\n\n" + text, ["buscar_protocolo"],
+                               list(tools.cited), direct=True)
     if found is None:
         return None
     answer, used = found

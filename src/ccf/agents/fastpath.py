@@ -16,12 +16,17 @@ import re
 from datetime import datetime
 
 from ccf.agents.geo import describe
-from ccf.agents.tools import STOPWORDS, NetworkTools, _words
+from ccf.agents.tools import PRODUCT_ALIASES, STOPWORDS, NetworkTools, _words
 from ccf.analysis.anomalies import detect_all
 
 INCIDENT_WORDS = {"incidencia", "incidencias", "aviso", "avisos", "alerta", "alertas", "anomalia", "anomalias",
                   "averia", "averias"}
 DELAY_WORDS = {"retraso", "retrasos", "retrasado", "retrasados", "retrasada", "retrasadas", "demora", "demoras"}
+PRODUCT_LABELS = {"ave": "AVE", "alta": "Alta Velocidad", "cercanias": "Cercanías", "rodalies": "Rodalies",
+                  "md": "Media Distancia", "media": "Media Distancia", "intercity": "Intercity"}
+PROBLEM_WORDS = {"problema", "problemas", "mal", "fallo", "fallos", "lio", "caos", "tarde"}
+COMPARE_WORDS = {"compara", "comparar", "comparada", "comparado", "comparadas", "comparados", "comparacion",
+                 "frente", "versus", "vs", "diferencia", "peor", "mejor"}
 STATUS_WORDS = {"estado", "resumen", "situacion"}
 # «¿Dónde está el tren 04151?», «¿a qué altura va?»
 TREND_WORDS = {"evolucionado", "evolucionando", "cambiado", "variado", "historial", "recuperando", "recupera", "recuperar", "perdiendo", "pierde", "evolucion", "evoluciona", "tendencia",
@@ -48,7 +53,8 @@ FILLER = STOPWORDS | {"que", "hay", "ahora", "mismo", "estan", "esta", "cuales",
                       "algunos", "entre", "o", "salen", "sale", "llegan", "llega", "pasan", "pasa", "afectan",
                       "afecta", "afectados", "activas", "activos", "activa", "red", "ferroviaria", "como", "cuantos",
                       "cuantas", "ver", "quiero", "saber", "un", "una", "unos", "unas", "al", "lo", "se", "su", "sus",
-                      "the", "general", "actual", "todos", "todas", "hora"}
+                      "the", "general", "actual", "todos", "todas", "hora", "oye", "q", "tal", "hola", "pues",
+                      "bueno", "espana", "toda", "todo", "pais", "dia"}
 
 
 def _status_label(minutes: int) -> str:
@@ -68,7 +74,22 @@ def _hhmm(iso: str | None) -> str:
 
 
 KNOWN = (FILLER | INCIDENT_WORDS | DELAY_WORDS | STATUS_WORDS | TREND_WORDS | NORMAL_WORDS | NEAR_WORDS
-         | LOCATION_TRIGGERS | TRAIN_WORDS | PRODUCT_WORDS | KNOWN_EXTRA | set(NUMBERS))
+         | LOCATION_TRIGGERS | TRAIN_WORDS | PRODUCT_WORDS | KNOWN_EXTRA | set(NUMBERS) | PROBLEM_WORDS
+         | COMPARE_WORDS | set(PRODUCT_ALIASES) | {"con", "y", "o", "en", "de", "algun", "alguno", "alguna", "ninguno"})
+
+
+UNITS = {"min", "minuto", "minutos", "h", "hora", "horas", "km", "kilometros", "metros", "m", "s", "segundos", "dias"}
+
+
+def train_codes(words: list[str]) -> list[str]:
+    """Números de tren de la pregunta. «181 minutos» o «30 km» son cantidades, no trenes."""
+    return [w for i, w in enumerate(words) if w.isdigit() and len(w) >= 3
+            and (i + 1 >= len(words) or words[i + 1] not in UNITS)]
+
+
+def unknown(words: list[str]) -> list[str]:
+    """Palabras de la pregunta que el enrutador no entiende (sin contar números)."""
+    return [w for w in words if w not in KNOWN and not w.isdigit()]
 
 
 def quick_answer(tools: NetworkTools, question: str, history: list[dict] | None = None,
@@ -79,10 +100,21 @@ def quick_answer(tools: NetworkTools, question: str, history: list[dict] | None 
     wset = set(words)
     if not words or wset & LLM_WORDS or len(words) > 25:
         return None
-    codes = [w for w in words if w.isdigit() and len(w) >= 3]
-    # «Compara el 15253 con el 77732»: dos trenes concretos
-    if len(codes) >= 2 and wset & (NORMAL_WORDS | {"frente", "versus", "vs", "diferencia"}):
+    codes = train_codes(words)
+    # «Compara el 15253 con el 77732», «¿qué tren va peor, el 77634 o el 15812?»: dos trenes concretos
+    if len(codes) == 2 and wset & (NORMAL_WORDS | COMPARE_WORDS) and not unknown(words):
         return _compare_two(tools, codes[0], codes[1])
+    # «¿Cómo va Madrid comparada con Barcelona?»: dos ciudades
+    if not codes and wset & COMPARE_WORDS:
+        cities = [w for w in words if w not in KNOWN and len(w) >= 3]
+        if len(cities) == 2 and all(tools.city_data(c)[0] for c in cities):
+            return _compare_cities(tools, *cities)
+        if cities:  # compara algo que no sabemos interpretar: mejor el modelo
+            return None
+    # «¿Hay algún AVE con problemas?», «cercanías con retraso»: por tipo de servicio, en toda España
+    prods = [w for w in words if w in PRODUCT_ALIASES]
+    if prods and not codes and wset & (DELAY_WORDS | PROBLEM_WORDS) and not unknown(words):
+        return _most_delayed(tools, 8, product=prods[0])
     # «¿Cuáles son los 5 trenes con más retraso?»: el número pequeño es cuántos, no un tren
     count = next((int(w) for w in words if w.isdigit() and len(w) <= 2), None) \
         or next((NUMBERS[w] for w in words if w in NUMBERS), None)
@@ -93,7 +125,7 @@ def quick_answer(tools: NetworkTools, question: str, history: list[dict] | None 
     # Solo se responden directamente si se entienden TODAS las palabras; si queda alguna desconocida
     # («¿recupera tiempo más rápido que el otro?»), la pregunta pide algo más y la responde el modelo.
     intent = wset & (TREND_WORDS | NORMAL_WORDS | NEAR_WORDS | LOCATION_TRIGGERS)
-    if strict and intent and (len(codes) > 1 or [w for w in words if w not in KNOWN and not w.isdigit()]):
+    if strict and intent and (len(codes) > 1 or unknown(words)):
         return None
     if wset & TREND_WORDS:
         return _about_train(tools, words, history or [], _trend)
@@ -107,13 +139,13 @@ def quick_answer(tools: NetworkTools, question: str, history: list[dict] | None 
 
     if wset & INCIDENT_WORDS and not content:
         return _incidents(tools)
-    if wset & DELAY_WORDS and not content:
+    if wset & (DELAY_WORDS | {"peor", "peores"}) and not content:
         return _most_delayed(tools, count or 8)
     if not content and (wset & STATUS_WORDS or wset & TRAIN_WORDS or "red" in wset):
         return _status(tools)
     # «¿Cómo está Valencia?», «situación en Sevilla»
-    if content and not any(w.isdigit() for w in content) and wset & (STATUS_WORDS | {"como"}) \
-            and not wset & (TRAIN_WORDS | INCIDENT_WORDS | DELAY_WORDS):
+    if content and not any(w.isdigit() for w in content) and wset & (STATUS_WORDS | {"como", "tal"}) \
+            and not wset & (INCIDENT_WORDS | DELAY_WORDS):
         return _city(tools, " ".join(content))
     # Con un número de tren y palabras que no reconocemos («analiza el 15253», «¿ha empeorado el 15253?»),
     # la pregunta pide algo más que buscarlo: mejor que la responda el agente con el modelo.
@@ -175,7 +207,7 @@ def _incidents(tools: NetworkTools) -> tuple[str, list[str]]:
 
 def _train_code(words: list[str], history: list[dict]) -> str | None:
     """Número de tren de la pregunta o, si no lo hay, el último nombrado en la conversación."""
-    codes = [w for w in words if w.isdigit() and len(w) >= 3]
+    codes = train_codes(words)
     if codes:
         return codes[0]
     for turn in reversed(history[-4:]):
@@ -265,7 +297,7 @@ def _city(tools: NetworkTools, city: str) -> tuple[str, list[str]] | None:
 def _location(tools: NetworkTools, words: list[str], history: list[dict]) -> tuple[str, list[str]] | None:
     """¿Dónde está un tren? Toma el número de la pregunta o, si no lo hay («¿a qué altura va el tren?»),
     el último tren nombrado en la conversación."""
-    codes = [w for w in words if w.isdigit() and len(w) >= 3]
+    codes = train_codes(words)
     if not codes:
         for turn in reversed(history[-4:]):
             codes = re.findall(r"\b\d{4,5}\b", turn.get("content", ""))
@@ -291,16 +323,41 @@ def _location(tools: NetworkTools, words: list[str], history: list[dict]) -> tup
     return "\n".join(lines), ["buscar_tren"]
 
 
-def _most_delayed(tools: NetworkTools, n: int = 8) -> tuple[str, list[str]]:
-    r = tools.trenes_mas_retrasados(n)
+def _most_delayed(tools: NetworkTools, n: int = 8, product: str = "") -> tuple[str, list[str]]:
+    r = tools.trenes_mas_retrasados(n, product)
     top = r["mas_retrasados"]
+    label = PRODUCT_LABELS.get(product, product.title())
+    if product and not r["trenes_en_circulacion"]:
+        return f"Ahora mismo no hay ningún {label} en circulación en los datos.", ["trenes_mas_retrasados"]
     if not top:
-        return "Ahora mismo no hay trenes con retraso de 5 minutos o más.", ["trenes_mas_retrasados"]
-    lines = [f"Hay {_n(r['trenes_con_retraso'], 'tren', 'trenes')} con 5 minutos o más de retraso. "
+        return ((f"Ninguno de los {r['trenes_en_circulacion']} {label} en circulación lleva 5 minutos o más de retraso."
+                 if product else "Ahora mismo no hay trenes con retraso de 5 minutos o más.")
+                + "\nDatos: RadarDeTrenes (Renfe y ADIF).", ["trenes_mas_retrasados"])
+    if product:
+        head = (f"De los {r['trenes_en_circulacion']} {label} en circulación, {r['trenes_con_retraso']} "
+                f"{'lleva' if r['trenes_con_retraso'] == 1 else 'llevan'} 5 minutos o más de retraso. ")
+    else:
+        head = f"Hay {_n(r['trenes_con_retraso'], 'tren', 'trenes')} con 5 minutos o más de retraso. "
+    lines = [head
              + (f"Los {len(top)} que más llevan:" if len(top) > 1 else "El que más lleva:")]
     lines += [f"- {t['producto']} {t['codigo']}: {t['recorrido']} (+{t['retraso_min']} min)" for t in top]
     lines.append("Datos: RadarDeTrenes (Renfe y ADIF).")
     return "\n".join(lines), ["trenes_mas_retrasados"]
+
+
+def _compare_cities(tools: NetworkTools, a: str, b: str) -> tuple[str, list[str]] | None:
+    r = tools.comparar_ciudades(a, b)
+    if "error" in r:
+        return None
+    lines = []
+    for c in (r["ciudad_a"], r["ciudad_b"]):
+        if c["trenes"]:
+            lines.append(f"- {c['ciudad']}: {_n(c['trenes'], 'tren', 'trenes')}, {c['en_hora_pct']} % en hora, "
+                         f"retraso medio {c['retraso_medio_min']} min, {_n(c['avisos_cercanias'], 'aviso', 'avisos')} de Cercanías.")
+        else:
+            lines.append(f"- {c['ciudad']}: sin trenes en los datos, {_n(c['avisos_cercanias'], 'aviso', 'avisos')} de Cercanías.")
+    head = f"Ahora mismo va mejor {r['va_mejor']}." if "va_mejor" in r else "Las dos van parecido."
+    return "\n".join([head, *lines, "Datos: RadarDeTrenes (Renfe y ADIF) y Renfe Data (CC BY 4.0)."]), ["comparar_ciudades"]
 
 
 def _compare_two(tools: NetworkTools, a: str, b: str) -> tuple[str, list[str]] | None:

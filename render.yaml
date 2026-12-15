@@ -16,7 +16,7 @@ services:
       - key: CCF_LLM_API_KEY
         sync: false
       - key: CCF_LLM_MODEL
-        value: openai/gpt-oss-20b
+        value: openai/gpt-oss-120b
       - key: CCF_LLM_REASONING_EFFORT
         value: low
       - key: CCF_LLM_TIMEOUT_S

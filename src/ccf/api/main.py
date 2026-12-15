@@ -56,7 +56,8 @@ def llm_error_text(exc: Exception) -> str:
         return "El proveedor de IA ha rechazado la clave. Revisa CCF_LLM_API_KEY en el archivo .env."
     if name == "NotFoundError":
         return "El proveedor no reconoce el modelo. Revisa CCF_LLM_MODEL en el archivo .env."
-    return f"El modelo de IA no está disponible: {name}"
+    detail = str(exc).replace("\n", " ")[:160]
+    return f"El modelo de IA no está disponible ({name}: {detail}). Prueba de nuevo en unos segundos."
 
 
 def _keep_model_warm() -> None:

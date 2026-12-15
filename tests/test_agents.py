@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
 
-from ccf.agents.agent import ASSISTANT_PROMPT, alert_analyst, network_assistant
+from ccf.agents.agent import ASSISTANT_PROMPT, Agent, alert_analyst, network_assistant
 from ccf.agents.guardrails import check_input, clean_output
 from ccf.agents.tools import NetworkTools
 from ccf.config import get_settings
@@ -319,3 +319,41 @@ def test_numero_de_tren_con_otra_intencion_va_al_agente():
     from ccf.agents.agent import fast_result
     assert fast_result(_insight_tools(), "Analiza a fondo el Alvia 00733") is None
     assert fast_result(_insight_tools(), "Alvia 00733").tools_used == ["buscar_tren"]
+
+
+def test_tipo_de_servicio_dos_ciudades_y_dos_trenes():
+    from ccf.agents.agent import fast_result
+    r = fast_result(_insight_tools(), "¿Hay algún Alvia con problemas?")
+    assert r and r.tools_used == ["trenes_mas_retrasados"] and r.answer.startswith("De los 6 Alvia en circulación")
+    r = fast_result(_insight_tools(), "¿qué tren va peor, el alvia 00733 o el 03100?")
+    assert r and r.tools_used == ["comparar_trenes"]
+    r = fast_result(_insight_tools(), "¿Cómo va hoy la red en Madrid comparada con Valladolid?")
+    assert r and r.tools_used == ["comparar_ciudades"] and len(r.graficos) == 2
+    r = fast_result(_insight_tools(), "oye q tal van los trenes en valladolid")
+    assert r and r.tools_used == ["estado_ciudad"]
+
+
+def test_reintenta_si_el_proveedor_corta_la_respuesta():
+    class APIError(Exception):
+        pass
+
+    class FlakyLLM:
+        calls = 0
+
+        def chat_stream(self, messages, tools=None, tool_choice=None):
+            yield "token", "Medio"
+            raise APIError("tool_use_failed")
+
+        def chat(self, messages, tools=None, tool_choice=None):
+            FlakyLLM.calls += 1
+            return NS(content="Respuesta tras reintentar.", tool_calls=None)
+
+    events = list(Agent(FlakyLLM(), make_tools(), "sistema").run_stream("¿Cómo va la red?"))
+    assert FlakyLLM.calls == 1 and any(e["type"] == "reset" for e in events)
+    assert events[-1]["result"].answer.startswith("Respuesta tras reintentar.")
+
+
+def test_cantidades_no_son_numeros_de_tren():
+    from ccf.agents.agent import fast_result
+    r = fast_result(_insight_tools(), "es normal un retraso de 181 minutos? el tren 00733")
+    assert r and r.tools_used == ["comparar_retraso"] and "00733" in r.answer

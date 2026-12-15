@@ -61,10 +61,10 @@ class OpenAICompatibleLLM:
         kwargs["max_tokens"] = 1
         self.client.chat.completions.create(**kwargs)
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None):
+    def chat(self, messages: list[dict], tools: list[dict] | None = None, tool_choice: str | None = None):
         start = time.perf_counter()
         try:
-            resp = self.client.chat.completions.create(**self._kwargs(messages, tools))
+            resp = self.client.chat.completions.create(**self._kwargs(messages, tools, tool_choice))
         except Exception:
             metrics.LLM_ERRORS.inc()
             raise

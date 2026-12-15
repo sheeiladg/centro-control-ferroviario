@@ -75,7 +75,7 @@ Renfe Data ────┘                                       │
 | **Datos** | Descarga cada minuto la posición y el retraso de los trenes y los avisos de Cercanías, los limpia y los guarda en SQLite | `src/ccf/data/` |
 | **Detección** | Tres detectores explicables: retraso anómalo respecto a los trenes del mismo tipo (puntuación z robusta), retrasos en cadena en un corredor e incidencias que afectan a varias líneas | `src/ccf/analysis/` |
 | **RAG** | Protocolos troceados por apartados, búsqueda semántica con vectores (o BM25 sin modelo de vectores) y cita del documento y apartado | `src/ccf/rag/`, `docs/protocolos/` |
-| **Agentes** | Asistente de operaciones y analista de alertas, con 11 herramientas de solo lectura y guardrails | `src/ccf/agents/` |
+| **Agentes** | Asistente de operaciones y analista de alertas, con 12 herramientas de solo lectura y guardrails | `src/ccf/agents/` |
 | **API** | FastAPI: datos, histórico, RAG, chat en streaming y métricas | `src/ccf/api/` |
 | **Panel** | HTML, CSS y JavaScript con MapLibre GL, servido por la propia API | `src/ccf/web/` |
 | **Monitorización** | Métricas del sistema, del modelo y del dato con Prometheus y Grafana | `monitoring/` |
@@ -90,7 +90,7 @@ lectura: consultan datos, pero no pueden cambiar nada.
 |---|---|
 | `resumen_red` | Estado general: trenes, retrasos y retraso medio por tipo de servicio |
 | `listar_anomalias` | Situaciones anómalas detectadas ahora |
-| `trenes_mas_retrasados` | Los N trenes con más retraso ahora mismo |
+| `trenes_mas_retrasados` | Los N trenes con más retraso ahora mismo, en general o de un tipo de servicio (AVE, Cercanías...) |
 | `buscar_tren` | Trenes por número, ciudad o estación, con su ubicación y próxima parada |
 | `incidencias_activas` | Avisos de Cercanías y de estaciones |
 | `evolucion_tren` | Si un tren recupera o pierde tiempo en las últimas 2 horas |
@@ -98,6 +98,7 @@ lectura: consultan datos, pero no pueden cambiar nada.
 | `comparar_trenes` | Compara dos trenes concretos: cuál va peor y si su retraso es normal |
 | `trenes_cercanos` | Trenes a menos de 30 km, para distinguir un retraso aislado de uno propagado |
 | `estado_ciudad` | Situación de una ciudad o estación |
+| `comparar_ciudades` | Compara la puntualidad y los avisos de dos ciudades |
 | `buscar_protocolo` | Búsqueda en los protocolos de actuación (RAG) |
 
 Las preguntas se reparten así:
@@ -127,7 +128,7 @@ Las preguntas se reparten así:
 | Python 3.12 y FastAPI | Backend y API | Validación con pydantic, documentación automática y respuestas en streaming |
 | SQLite (modo WAL) | Histórico y última posición | Sin servidor aparte; la ingesta escribe mientras la API lee |
 | MapLibre GL y Natural Earth | Mapa | Código abierto y cartografía de dominio público, sin claves ni servicios externos |
-| Groq (`openai/gpt-oss-20b`) | Modelo del chat | Gratuito, rápido (1-2 s por respuesta) y compatible con la API de OpenAI |
+| Groq (`openai/gpt-oss-120b`) | Modelo del chat | Gratuito, rápido (1-3 s por respuesta), entiende mejor las preguntas y usa bien las herramientas; compatible con la API de OpenAI |
 | Ollama (`nomic-embed-text`) | Vectores del RAG en local | Gratuito y privado: los documentos no salen del ordenador |
 | numpy | Índice vectorial | Con pocos documentos no hace falta una base de datos vectorial |
 | Prometheus y Grafana | Monitorización | Estándar de la industria e integración directa con Docker |

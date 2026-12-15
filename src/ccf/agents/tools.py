@@ -26,6 +26,23 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", text)
 
 
+# Cómo llama la gente a cada tipo de servicio → textos con los que aparece en los datos
+PRODUCT_ALIASES = {
+    "ave": ("alta velocidad", "ave"), "alta": ("alta velocidad", "ave"), "cercanias": ("cercanias", "rodalies"),
+    "rodalies": ("rodalies", "cercanias"), "alvia": ("alvia",), "avant": ("avant",), "avlo": ("avlo",),
+    "euromed": ("euromed",), "iryo": ("iryo",), "ouigo": ("ouigo",), "intercity": ("intercity",),
+    "md": ("media distancia",), "media": ("media distancia",), "regional": ("regional",),
+}
+
+
+def product_matches(product: str, wanted: str) -> bool:
+    """¿El tipo de servicio del tren («Alta Velocidad») es el que se pide («AVE», «alta velocidad»)?"""
+    have = " ".join(_words(product))
+    words = _words(wanted)
+    keys = PRODUCT_ALIASES.get(words[0], (" ".join(words),)) if words else ()
+    return any(have.startswith(k) for k in keys)
+
+
 def _schema(name: str, description: str, properties: dict | None = None, required: list | None = None) -> dict:
     return {"type": "function", "function": {
         "name": name, "description": description,
@@ -65,15 +82,20 @@ class NetworkTools:
                              for p, d in top},
         }
 
-    def trenes_mas_retrasados(self, n: int = 5) -> dict:
+    def trenes_mas_retrasados(self, n: int = 5, producto: str = "") -> dict:
         n = max(1, min(int(n or 5), 15))
         trains = sorted(self.storage.latest_trains(), key=lambda t: -t.delay_min)
+        if producto:
+            trains = [t for t in trains if product_matches(t.product, producto)]
         delayed = [t for t in trains if t.delay_min >= 5]
         top = delayed[:n]
-        self.train_bars(top, f"Los {len(top)} trenes con más retraso ahora (min)" if len(top) > 1
-                        else "El tren con más retraso ahora (min)")
+        name = producto.strip()
+        what = f"{name.upper() if name.lower() in ('ave', 'md') else name.title()} " if name else "trenes "
+        self.train_bars(top, f"Los {len(top)} {what}con más retraso ahora (min)" if len(top) > 1
+                        else f"El {what}con más retraso ahora (min)")
         self.locate(top, principal=set(), max_n=15) if len(top) > 1 else self.locate(top)
-        return {"trenes_con_retraso": len(delayed), "mas_retrasados": [
+        return {"tipo": producto or "todos", "trenes_en_circulacion": len(trains),
+                "trenes_con_retraso": len(delayed), "mas_retrasados": [
             {"codigo": t.train_code, "producto": t.product, "recorrido": f"{t.origin} → {t.destination}",
              "retraso_min": t.delay_min, "ubicacion": describe(t.latitude, t.longitude)} for t in top]}
 
@@ -262,16 +284,40 @@ class NetworkTools:
                 "cercanos": [{"tren": f"{x.product} {x.train_code}", "distancia_km": round(d), "retraso_min": x.delay_min}
                              for d, x in near[:6]]}
 
-    def estado_ciudad(self, ciudad: str) -> dict:
+    def city_data(self, ciudad: str) -> tuple[list, list]:
+        """Trenes que salen, llegan o paran en una ciudad, y avisos de Cercanías de su núcleo."""
         q_words = [w for w in _words(ciudad[:60]) if w not in STOPWORDS and len(w) >= 3]
         if not q_words:
-            return {"error": "Indica una ciudad o estación."}
+            return [], []
         hits = []
         for t in self.storage.latest_trains():
             fields = _words(" ".join(filter(None, [t.origin, t.destination, t.next_station])))
             if all(any(f.startswith(w) for f in fields) for w in q_words):
                 hits.append(t)
-        avisos = [a for a in self._service_alerts() if any(w in _words(a.nucleo) for w in q_words)]
+        avisos = [a for a in self._service_alerts() if all(w in _words(a.nucleo) for w in q_words)]
+        return hits, avisos
+
+    def comparar_ciudades(self, ciudad_a: str, ciudad_b: str) -> dict:
+        out = {}
+        for key, city in (("ciudad_a", ciudad_a), ("ciudad_b", ciudad_b)):
+            hits, avisos = self.city_data(city)
+            if not hits and not avisos:
+                return {"error": f"No hay trenes ni avisos relacionados con «{city}»."}
+            self.add_split(f"{city.title()}: trenes según su retraso", hits)
+            out[key] = {"ciudad": city.title(), "trenes": len(hits),
+                        "en_hora_pct": round(100 * sum(t.delay_min < 5 for t in hits) / len(hits)) if hits else None,
+                        "retraso_medio_min": round(mean(t.delay_min for t in hits), 1) if hits else None,
+                        "avisos_cercanias": len(avisos)}
+        a, b = out["ciudad_a"], out["ciudad_b"]
+        if a["en_hora_pct"] is not None and b["en_hora_pct"] is not None and a["en_hora_pct"] != b["en_hora_pct"]:
+            out["va_mejor"] = a["ciudad"] if a["en_hora_pct"] > b["en_hora_pct"] else b["ciudad"]
+        self.located, self.suggested = [], []
+        return out
+
+    def estado_ciudad(self, ciudad: str) -> dict:
+        if not [w for w in _words(ciudad[:60]) if w not in STOPWORDS and len(w) >= 3]:
+            return {"error": "Indica una ciudad o estación."}
+        hits, avisos = self.city_data(ciudad)
         if not hits and not avisos:
             return {"error": f"No hay trenes ni avisos relacionados con «{ciudad}»."}
         delayed = sorted((t for t in hits if t.delay_min >= 5), key=lambda t: -t.delay_min)
@@ -311,7 +357,12 @@ class NetworkTools:
             "buscar_tren": (_schema("buscar_tren", "Busca trenes en circulación por número de tren o por ciudad/estación de origen, destino o próxima parada. Basta con la ciudad (p. ej. 'Valencia'). Devuelve también dónde está cada tren (ubicación aproximada y próxima parada).",
                                     {"texto": {"type": "string", "description": "Número de tren, ciudad o estación"}}, ["texto"]), self.buscar_tren),
             "trenes_mas_retrasados": (_schema("trenes_mas_retrasados", "Lista de los N trenes con más retraso ahora mismo, con su recorrido y ubicación.",
-                                              {"n": {"type": "integer", "description": "Cuántos trenes (por defecto 5)"}}), self.trenes_mas_retrasados),
+                                              {"n": {"type": "integer", "description": "Cuántos trenes (por defecto 5)"},
+                                               "producto": {"type": "string", "description": "Tipo de servicio, opcional: AVE, Alvia, Cercanías, Media Distancia..."}}),
+                                              self.trenes_mas_retrasados),
+            "comparar_ciudades": (_schema("comparar_ciudades", "Compara cómo van los trenes de dos ciudades: puntualidad, retraso medio y avisos.",
+                                          {"ciudad_a": {"type": "string"}, "ciudad_b": {"type": "string"}},
+                                          ["ciudad_a", "ciudad_b"]), self.comparar_ciudades),
             "comparar_trenes": (_schema("comparar_trenes", "Compara dos trenes concretos entre sí: retraso de cada uno, cuál va peor y si su retraso es normal para su tipo.",
                                         {"codigo_a": {"type": "string", "description": "Número del primer tren"},
                                          "codigo_b": {"type": "string", "description": "Número del segundo tren"}},
