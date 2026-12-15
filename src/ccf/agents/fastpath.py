@@ -24,6 +24,7 @@ INCIDENT_WORDS = {"incidencia", "incidencias", "aviso", "avisos", "alerta", "ale
 DELAY_WORDS = {"retraso", "retrasos", "retrasado", "retrasados", "retrasada", "retrasadas", "demora", "demoras"}
 PRODUCT_LABELS = {"ave": "AVE", "alta": "Alta Velocidad", "cercanias": "Cercanías", "rodalies": "Rodalies",
                   "md": "Media Distancia", "media": "Media Distancia", "intercity": "Intercity"}
+WORKING_WORDS = {"funcionando", "funcionan", "funciona", "bien", "correctamente", "normalidad", "puntuales", "puntual"}
 PROBLEM_WORDS = {"problema", "problemas", "mal", "fallo", "fallos", "lio", "caos", "tarde"}
 COMPARE_WORDS = {"compara", "comparar", "comparada", "comparado", "comparadas", "comparados", "comparacion",
                  "frente", "versus", "vs", "diferencia", "peor", "mejor"}
@@ -75,7 +76,7 @@ def _hhmm(iso: str | None) -> str:
 
 KNOWN = (FILLER | INCIDENT_WORDS | DELAY_WORDS | STATUS_WORDS | TREND_WORDS | NORMAL_WORDS | NEAR_WORDS
          | LOCATION_TRIGGERS | TRAIN_WORDS | PRODUCT_WORDS | KNOWN_EXTRA | set(NUMBERS) | PROBLEM_WORDS
-         | COMPARE_WORDS | set(PRODUCT_ALIASES) | {"con", "y", "o", "en", "de", "algun", "alguno", "alguna", "ninguno"})
+         | COMPARE_WORDS | WORKING_WORDS | set(PRODUCT_ALIASES) | {"con", "y", "o", "en", "de", "algun", "alguno", "alguna", "ninguno"})
 
 
 UNITS = {"min", "minuto", "minutos", "h", "hora", "horas", "km", "kilometros", "metros", "m", "s", "segundos", "dias"}
@@ -113,7 +114,8 @@ def quick_answer(tools: NetworkTools, question: str, history: list[dict] | None 
             return None
     # «¿Hay algún AVE con problemas?», «cercanías con retraso»: por tipo de servicio, en toda España
     prods = [w for w in words if w in PRODUCT_ALIASES]
-    if prods and not codes and wset & (DELAY_WORDS | PROBLEM_WORDS) and not unknown(words):
+    if prods and not codes and wset & (DELAY_WORDS | PROBLEM_WORDS | WORKING_WORDS | STATUS_WORDS | {"como", "tal"}) \
+            and not unknown(words):
         return _most_delayed(tools, 8, product=prods[0])
     # «¿Cuáles son los 5 trenes con más retraso?»: el número pequeño es cuántos, no un tren
     count = next((int(w) for w in words if w.isdigit() and len(w) <= 2), None) \
