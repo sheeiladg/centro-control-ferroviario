@@ -1,6 +1,6 @@
 # Centro de control ferroviario con IA agéntica
 
-**🔗 Demo en directo: [centro-control-ferroviario.onrender.com](https://centro-control-ferroviario.onrender.com)**
+** Demo en directo: [centro-control-ferroviario.onrender.com](https://centro-control-ferroviario.onrender.com)**
 
 Panel de control de la red ferroviaria española en tiempo real con un asistente de IA. Muestra dónde está
 cada tren y cuánto retraso lleva, detecta situaciones anómalas y responde preguntas en lenguaje natural
@@ -151,7 +151,7 @@ GPU las respuestas son mucho más lentas.
 ```bash
 git clone https://github.com/sheeiladg/centro-control-ferroviario.git
 cd centro-control-ferroviario
-cp .env.example .env        # y escribe tu clave de Groq en CCF_LLM_API_KEY
+cp .env.example .env        # clave de Groq
 docker compose up --build
 ```
 
