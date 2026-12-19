@@ -1,0 +1,57 @@
+# Arranca todo con:  docker compose up --build
+# Requisito: Ollama corriendo en tu ordenador (fuera de Docker) con los modelos descargados.
+x-app: &app
+  build: .
+  env_file: .env
+  environment:
+    CCF_DB_PATH: /app/data/red.db
+    CCF_INDEX_PATH: /app/data/rag_index.npz
+    # Chat: Ollama del ordenador por defecto, o un proveedor en la nube (CCF_LLM_BASE_URL_DOCKER en .env)
+    CCF_LLM_BASE_URL: ${CCF_LLM_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
+    # Vectores del RAG: siempre Ollama del ordenador (nomic-embed-text es pequeño y rápido)
+    CCF_EMBED_BASE_URL: ${CCF_EMBED_BASE_URL_DOCKER:-http://host.docker.internal:11434/v1}
+  volumes:
+    - datos:/app/data
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  restart: unless-stopped
+
+services:
+  ingest:
+    <<: *app
+    command: python -m ccf.data.ingest --loop
+
+  api:
+    <<: *app
+    # Primero (re)construye el índice RAG; si Ollama no responde, la API usa búsqueda por palabras clave
+    command:
+      - sh
+      - -c
+      - python -m ccf.rag.index || echo "Sin indice RAG"; exec uvicorn ccf.api.main:app --host 0.0.0.0 --port 8000
+    ports: ["8000:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      retries: 5
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+    depends_on: [api]
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-cambia-esta-clave}
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+
+volumes:
+  datos:

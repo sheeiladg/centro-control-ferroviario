@@ -1,0 +1,10 @@
+{"header": {"gtfsRealtimeVersion": "2.0", "timestamp": "1796277048"},
+ "entity": [
+  {"id": "AVISO_1", "alert": {"activePeriod": [{"start": "1796208960"}],
+    "informedEntity": [{"routeId": "10T0017C5"}, {"routeId": "10T0018C5"}, {"routeId": "10T0011C4"}],
+    "descriptionText": {"translation": [{"text": "Obras entre  Villaverde Alto y Atocha. Sin servicio.", "language": "es"}]}}},
+  {"id": "AVISO_2", "alert": {"activePeriod": [{"start": "1796127120"}],
+    "informedEntity": [{"routeId": "40T0001C1"}],
+    "descriptionText": {"translation": [{"text": "Ascensor fuera de servicio en estación.", "language": "es"}]}}},
+  {"id": "AVISO_3", "alert": {"descriptionText": {"translation": []}}}
+ ]}

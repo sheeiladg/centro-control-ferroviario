@@ -1,0 +1,41 @@
+# Publicación en Internet con Render (plan gratuito): https://render.com
+# Render lee este fichero ("Blueprint"), construye el Dockerfile y vuelve a publicar en cada push a GitHub.
+# La clave de Groq NO va aquí: Render la pide al crear el servicio (sync: false) y la guarda como secreto.
+services:
+  - type: web
+    name: centro-control-ferroviario
+    runtime: docker
+    plan: free
+    region: frankfurt          # el centro de datos más cercano a España
+    healthCheckPath: /health
+    autoDeployTrigger: commit   # vuelve a publicar en cada push a GitHub
+    envVars:
+      # Chat: Groq (gratis). En la nube no hay Ollama.
+      - key: CCF_LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: CCF_LLM_API_KEY
+        sync: false
+      - key: CCF_LLM_MODEL
+        value: openai/gpt-oss-120b
+      - key: CCF_LLM_REASONING_EFFORT
+        value: low
+      - key: CCF_LLM_TIMEOUT_S
+        value: "60"
+      - key: CCF_LLM_KEEPALIVE_S
+        value: "0"
+      # Sin modelo de vectores: el RAG usa búsqueda por palabras clave
+      - key: CCF_EMBED_MODEL
+        value: none
+      # Un solo contenedor: la API también descarga los datos cada minuto
+      - key: CCF_INGEST_IN_API
+        value: "true"
+      - key: CCF_DB_PATH
+        value: /app/data/red.db
+      # En la nube no hay Grafana
+      - key: CCF_GRAFANA_URL
+        value: "off"
+      # La web es pública: límite de preguntas a la IA para no agotar la cuota gratuita de Groq
+      - key: CCF_CHAT_PER_MINUTE
+        value: "5"
+      - key: CCF_CHAT_PER_DAY
+        value: "300"

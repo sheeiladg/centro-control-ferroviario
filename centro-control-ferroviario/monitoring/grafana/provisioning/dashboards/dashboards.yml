@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: centro-control
+    folder: ""
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

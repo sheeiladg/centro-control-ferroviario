@@ -1,0 +1,12 @@
+{
+  "count": 6,
+  "updatedAt": "2026-12-04T18:00:00Z",
+  "trains": [
+    {"id": "ld-1", "trainCode": "1", "type": "long_distance", "latitude": 40.4, "longitude": -3.7, "timestamp": "2026-12-04T18:00:00Z", "originCode": "a", "destinationCode": "b", "nextStationCode": "c", "delayMinutes": 3, "accessible": true, "productName": "AVE", "corridor": "Madrid-Sevilla"},
+    {"id": "ld-2", "trainCode": "2", "type": "long_distance", "latitude": 39.0, "longitude": -4.0, "timestamp": "2026-12-04T18:00:00Z", "originCode": "a", "destinationCode": "b", "nextStationCode": "c", "delayMinutes": -2, "accessible": true, "productName": "AVE"},
+    {"id": "ld-3", "trainCode": "3", "type": "long_distance", "latitude": 0, "longitude": 0, "timestamp": "2026-12-04T18:00:00Z", "originCode": "a", "destinationCode": "b", "nextStationCode": "c", "delayMinutes": 5, "accessible": true},
+    {"id": "ld-4", "trainCode": "4", "type": "long_distance", "latitude": 41.0, "longitude": -2.0, "timestamp": "2026-12-04T18:00:00Z", "originCode": "a", "destinationCode": "b", "nextStationCode": "c", "delayMinutes": 10, "accessible": true, "stale": true},
+    {"id": "ld-5", "trainCode": "5", "type": "long_distance", "latitude": 41.0, "longitude": -2.0, "timestamp": "2026-12-04T17:59:00Z", "originCode": "a", "destinationCode": "b", "nextStationCode": "c", "delayMinutes": 9999, "accessible": true},
+    {"id": "ld-1", "trainCode": "1", "type": "long_distance", "latitude": 40.3, "longitude": -3.7, "timestamp": "2026-12-04T17:55:00Z", "originCode": "a", "destinationCode": "b", "nextStationCode": "c", "delayMinutes": 1, "accessible": true, "productName": "AVE"}
+  ]
+}
