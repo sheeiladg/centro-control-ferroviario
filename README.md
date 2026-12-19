@@ -15,12 +15,16 @@ Es un proyecto académico de la asignatura *Programación Avanzada y Entornos de
 
 ## Qué hace
 
-**Mapa.** Unos 450 trenes de larga distancia, media distancia y Cercanías aparecen sobre la red
+**Mapa.** Los trenes de larga distancia, media distancia y Cercanías que circulan en ese momento aparecen sobre la red
 ferroviaria, coloreados según su retraso:
 
 - verde: en hora (menos de 5 min);
 - ámbar: retraso leve (de 5 a 14 min);
 - rojo: retraso relevante o grave (15 min o más).
+
+Los cortes siguen criterios oficiales: la UE considera puntual un tren con 5 min o menos de retraso
+(Reglamento de Ejecución (UE) 2015/1100), la CNMC mide la puntualidad con menos de 15 min y Renfe
+escalona sus compensaciones a partir de 15 y 30 min.
 
 Se pueden filtrar por tipo de servicio, estado, tipo de tráfico y corredor o línea. Arriba hay
 indicadores con su tendencia y abajo un resumen del estado de la red. Los datos se actualizan cada minuto.
@@ -74,7 +78,7 @@ Renfe Data ────┘                                       │
 |---|---|---|
 | **Datos** | Descarga cada minuto la posición y el retraso de los trenes y los avisos de Cercanías, los limpia y los guarda en SQLite | `src/ccf/data/` |
 | **Detección** | Tres detectores explicables: retraso anómalo respecto a los trenes del mismo tipo (puntuación z robusta), retrasos en cadena en un corredor e incidencias que afectan a varias líneas | `src/ccf/analysis/` |
-| **RAG** | Protocolos troceados por apartados, búsqueda semántica con vectores (o BM25 sin modelo de vectores) y cita del documento y apartado | `src/ccf/rag/`, `docs/protocolos/` |
+| **RAG** | Protocolos de ejemplo y extractos de normativa oficial troceados por apartados, búsqueda semántica con vectores (o BM25 sin modelo de vectores) y cita del documento y apartado | `src/ccf/rag/`, `docs/protocolos/` |
 | **Agentes** | Asistente de operaciones y analista de alertas, con 12 herramientas de solo lectura y guardrails | `src/ccf/agents/` |
 | **API** | FastAPI: datos, histórico, RAG, chat en streaming y métricas | `src/ccf/api/` |
 | **Panel** | HTML, CSS y JavaScript con MapLibre GL, servido por la propia API | `src/ccf/web/` |
@@ -176,7 +180,7 @@ Diferencias con la versión local:
 ## Pruebas y calidad
 
 ```bash
-pytest          # 53 pruebas: limpieza de datos, anomalías, RAG, agentes, guardrails y API
+pytest          # 63 pruebas: limpieza de datos, anomalías, RAG, agentes, guardrails y API
 ruff check .    # estilo
 ```
 
@@ -197,6 +201,9 @@ está en `.gitignore`.
 - Cartografía: [Natural Earth](https://www.naturalearthdata.com) (dominio público) y contorno de provincias
   de [click_that_hood](https://github.com/codeforgermany/click_that_hood). Visor:
   [MapLibre GL JS](https://maplibre.org) (BSD-3).
-- Los protocolos de `docs/protocolos/` son **ejemplos redactados para este proyecto**, no normativa oficial.
+- `docs/protocolos/` combina **documentos de ejemplo** redactados para este proyecto (01 a 03; los procedimientos
+  internos de Adif no son públicos) con **extractos de normativa oficial** (04 a 06): Reglamento (UE) 2021/782
+  sobre derechos de los viajeros, Reglamento de Ejecución (UE) 2015/1100 e indicadores de puntualidad de la CNMC
+  y Renfe, y Reglamento de Circulación Ferroviaria (Real Decreto 664/2015). Cada extracto enlaza su texto oficial.
 
 Este proyecto no tiene relación con Renfe ni con ADIF.
