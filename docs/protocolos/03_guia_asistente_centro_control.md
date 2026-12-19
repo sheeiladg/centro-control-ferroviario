@@ -1,4 +1,4 @@
-# Guía de uso del asistente del centro de control (documento de ejemplo)
+# Guía de uso del asistente del centro de control
 
 ## Qué hace el asistente
 El asistente responde preguntas sobre el estado actual de la red (trenes en circulación, retrasos, incidencias y alertas) y sobre los protocolos de esta base de conocimiento. Cuando detecta una situación anómala, la explica y propone acciones basadas en los protocolos.

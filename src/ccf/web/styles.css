@@ -200,6 +200,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 
 /* páginas */
 .page { flex: 1; padding: 22px 28px; max-width: 1300px; }
+/* Las páginas largas (Procedimientos, Sistema) crecen con su contenido y el pie queda debajo, sin taparlas */
+.view.page { flex: 1 0 auto; min-height: auto; }
 .page h2 { margin: 0 0 4px; font-size: 22px; }
 .page h3 { margin: 0 0 6px; font-size: 15px; }
 .page .mt { margin-top: 22px; }

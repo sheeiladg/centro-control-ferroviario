@@ -1,4 +1,4 @@
-# Protocolo de gestión de retrasos (documento de ejemplo)
+# Protocolo de gestión de retrasos
 
 ## Clasificación del retraso
 - Nivel 0, en hora: retraso inferior a 5 minutos. No requiere acción.

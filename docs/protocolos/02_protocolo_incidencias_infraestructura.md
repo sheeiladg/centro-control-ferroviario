@@ -1,4 +1,4 @@
-# Protocolo de incidencias de infraestructura (documento de ejemplo)
+# Protocolo de incidencias de infraestructura
 
 ## Ámbito
 Se aplica cuando hay una incidencia comunicada en una o varias estaciones, o cuando el sistema detecta retrasos en cadena en un mismo corredor (tres o más trenes con retraso relevante a la vez).
