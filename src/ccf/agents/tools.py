@@ -272,6 +272,11 @@ class NetworkTools:
                          "valor": out["mediana_corredor_min"], "nivel": "ref"})
         if len(bars) > 1:
             self.add_bars(f"Retraso del {t.product} {t.train_code} comparado (min)", bars, umbral=True)
+        if t.delay_min >= 60:  # se explica por qué un retraso tan grande no se ha filtrado como dato dudoso
+            out["por_que_se_muestra"] = (
+                "Aunque su retraso no es normal, se sigue mostrando porque sus datos parecen fiables: "
+                + (f"no pasa de {self.storage.max_delay_min / 60:g} h, " if self.storage.max_delay_min else "")
+                + "no se ha quedado parado y su retraso no está congelado. Los trenes con datos dudosos se ocultan.")
         return out
 
     def comparar_trenes(self, codigo_a: str, codigo_b: str) -> dict:

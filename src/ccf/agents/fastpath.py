@@ -275,6 +275,8 @@ def _compare(tools: NetworkTools, code: str) -> tuple[str, list[str]]:
         hint = " Todo el corredor va con retraso: puede ser un problema de la línea, no del tren." if med >= 10 else ""
         parts.append(f"En su corredor ({r['corredor']}), los otros {r['trenes_corredor']} trenes van con una "
                      f"mediana de {med:g} min.{hint}")
+    if r.get("por_que_se_muestra"):
+        parts.append(r["por_que_se_muestra"])
     return " ".join(parts) + "\nDatos: RadarDeTrenes (Renfe y ADIF).", ["comparar_retraso"]
 
 

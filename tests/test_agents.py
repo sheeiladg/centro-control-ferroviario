@@ -434,3 +434,14 @@ def test_linea_filtra_por_nucleo_sin_none_ni_ascensores():
     assert "Sol" in r.answer and "Ascensor" not in r.answer and "2 avisos de ascensores" in r.answer
     r = fast_result(tools, "como va la linea c4?")
     assert "None" not in r.answer and "hacia Cudillero" in r.answer
+
+
+def test_explica_por_que_se_muestra_un_retraso_muy_grande():
+    from ccf.agents.agent import fast_result
+    st = Storage(":memory:", max_delay_min=180)
+    st.save_snapshot(FleetSnapshot(updated_at=NOW, trains=[
+        Train(id=f"t{i}", train_code=f"0{i}000", type="long_distance", latitude=40, longitude=-3 - i / 10,
+              delay_min=166 if i == 1 else 5, product="AVE", origin="Gijón", destination="Madrid", observed_at=NOW)
+        for i in range(1, 8)]))
+    r = fast_result(NetworkTools(st, KnowledgeBase([]), 15), "¿Es normal el retraso del tren 01000?")
+    assert "anómalo" in r.answer and "se sigue mostrando porque sus datos parecen fiables: no pasa de 3 h" in r.answer
