@@ -411,3 +411,26 @@ def test_estado_de_una_linea_o_corredor():
     assert "02100" in r.answer and "2 trenes" in r.answer  # el 02200 no trae corredor, pero va de Sevilla a Madrid
     assert "error" in tools.estado_linea("línea")
     assert "estado_linea" in tools.registry()
+
+
+def test_linea_filtra_por_nucleo_sin_none_ni_ascensores():
+    from ccf.agents.agent import fast_result
+    from ccf.data.models import ServiceAlert
+    st = Storage(":memory:")
+    st.save_snapshot(FleetSnapshot(updated_at=NOW, trains=[
+        Train(id="m", train_code="40001", type="commuter", latitude=40.30, longitude=-3.72, delay_min=6,
+              product="Cercanías", line="C4", origin="Parla", destination="Alcobendas", observed_at=NOW),
+        Train(id="a", train_code="70312", type="commuter", latitude=43.55, longitude=-6.15, delay_min=9,
+              product="Cercanías", line="C4", origin=None, destination="Cudillero", observed_at=NOW),
+        Train(id="b", train_code="71523", type="commuter", latitude=43.26, longitude=-2.93, delay_min=8,
+              product="Cercanías", line="C4", origin="La Calzada", destination="Bilbao la Concordia", observed_at=NOW)]))
+    st.save_service_alerts([
+        ServiceAlert(id="1", text="Ascensor vía 1 fuera de servicio", nucleo="Madrid", lines=["C4"]),
+        ServiceAlert(id="2", text="El andén 1 no es accesible para PMR", nucleo="Madrid", lines=["C4"]),
+        ServiceAlert(id="3", text="Sin parada en Sol el lunes", nucleo="Madrid", lines=["C3", "C4"])], NOW)
+    tools = NetworkTools(st, KnowledgeBase([]), 15)
+    r = fast_result(tools, "¿Cómo va la C-4 de Madrid?")
+    assert "40001" in r.answer and "70312" not in r.answer and "71523" not in r.answer
+    assert "Sol" in r.answer and "Ascensor" not in r.answer and "2 avisos de ascensores" in r.answer
+    r = fast_result(tools, "como va la linea c4?")
+    assert "None" not in r.answer and "hacia Cudillero" in r.answer

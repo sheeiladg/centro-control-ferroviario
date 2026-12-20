@@ -5,11 +5,12 @@ local o la base de conocimiento, pero no pueden modificar nada ni llamar a
 servicios externos. Cada herramienta tiene un esquema JSON que el modelo ve
 para saber cuándo y cómo usarla.
 """
+import re
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from statistics import mean, median
 
-from ccf.agents.geo import describe, distance_km
+from ccf.agents.geo import CITIES, describe, distance_km
 from ccf.analysis.anomalies import detect_all, robust_z
 from ccf.data.storage import Storage
 from ccf.rag.index import KnowledgeBase
@@ -47,6 +48,27 @@ def line_code(words: list[str]) -> tuple[str | None, list[str]]:
             rest.append(w)
         i += 1
     return code, rest
+
+
+# Avisos de accesibilidad (ascensores, escaleras, andenes sin acceso PMR): no afectan a la circulación
+ACCESS_RE = re.compile(r"ascensor|escalera|mec[aá]nica|accesib|movilidad reducida|\bPMR\b|rampa|"
+                       r"plataforma elevadora|salvaescaleras", re.I)
+NUCLEO_RADIUS_KM = 70  # los Cercanías de un núcleo circulan a menos de esta distancia de su ciudad
+
+
+def route(t) -> str:
+    """«Origen → Destino» sin escribir «None» cuando falta alguno."""
+    if t.origin and t.destination:
+        return f"{t.origin} → {t.destination}"
+    return f"hacia {t.destination}" if t.destination else (f"desde {t.origin}" if t.origin else "recorrido desconocido")
+
+
+def city_coords(name: str) -> tuple[float, float] | None:
+    """Coordenadas de una ciudad de referencia («valencia» → València)."""
+    for city, lat, lon in CITIES:
+        if _words(city)[0] == name or " ".join(_words(city)) == name:
+            return lat, lon
+    return None
 
 
 def _compact(text: str | None) -> str:
@@ -124,7 +146,7 @@ class NetworkTools:
         self.locate(top, principal=set(), max_n=15) if len(top) > 1 else self.locate(top)
         return {"tipo": producto or "todos", "trenes_en_circulacion": len(trains),
                 "trenes_con_retraso": len(delayed), "mas_retrasados": [
-            {"codigo": t.train_code, "producto": t.product, "recorrido": f"{t.origin} → {t.destination}",
+            {"codigo": t.train_code, "producto": t.product, "recorrido": route(t),
              "retraso_min": t.delay_min, "ubicacion": describe(t.latitude, t.longitude)} for t in top]}
 
     def listar_anomalias(self) -> dict:
@@ -220,7 +242,7 @@ class NetworkTools:
         change = last[1] - first[1]
         trend = "perdiendo tiempo" if change >= 3 else "recuperando tiempo" if change <= -3 else "estable"
         self.series = {"codigo": t.train_code, "producto": t.product, "puntos": pts[-60:]}
-        return {"tren": f"{t.product} {t.train_code}", "recorrido": f"{t.origin} → {t.destination}",
+        return {"tren": f"{t.product} {t.train_code}", "recorrido": route(t),
                 "minutos_observados": minutes, "retraso_inicial_min": first[1], "retraso_actual_min": last[1],
                 "cambio_min": change, "maximo_min": max(d for _, d in pts), "tendencia": trend}
 
@@ -262,7 +284,7 @@ class NetworkTools:
 
         def info(t):
             peers = [x.delay_min for x in trains if x.product == t.product and x.id != t.id]
-            out = {"tren": f"{t.product} {t.train_code}", "recorrido": f"{t.origin} → {t.destination}",
+            out = {"tren": f"{t.product} {t.train_code}", "recorrido": route(t),
                    "retraso_min": t.delay_min, "ubicacion": describe(t.latitude, t.longitude)}
             if len(peers) >= 3:
                 z = robust_z(t.delay_min, peers)
@@ -354,7 +376,7 @@ class NetworkTools:
         self.add_split(f"Trenes de {ciudad.title()} según su retraso", hits)
         return {"ciudad": ciudad, "trenes": len(hits), "con_retraso": len(delayed),
                 "retraso_medio_min": round(mean(t.delay_min for t in hits), 1) if hits else None,
-                "mas_retrasados": [{"tren": f"{t.product} {t.train_code}", "recorrido": f"{t.origin} → {t.destination}",
+                "mas_retrasados": [{"tren": f"{t.product} {t.train_code}", "recorrido": route(t),
                                     "retraso_min": t.delay_min} for t in delayed[:4]],
                 "avisos_cercanias": [a.text[:160] for a in avisos[:3]], "total_avisos": len(avisos)}
 
@@ -371,13 +393,17 @@ class NetworkTools:
             avisos = [a for a in self._service_alerts() if key in {_compact(x) for x in a.lines}
                       and all(any(n.startswith(p) for n in _words(a.nucleo)) for p in places)]
             if places and hits:
-                near = [t for t in hits if any(f.startswith(p) for p in places for f in
-                                               _words(" ".join(filter(None, [t.origin, t.destination, t.next_station]))))]
-                if near:
-                    hits = near
+                center = city_coords(places[0])
+                if center:  # Cercanías del núcleo: cerca de su ciudad (en España hay varias C-1)
+                    hits = [t for t in hits if distance_km(t.latitude, t.longitude, *center) <= NUCLEO_RADIUS_KM]
                 else:
-                    note = (f"Los datos de los trenes no dicen de qué núcleo es cada {code}: "
-                            "se cuentan los de todas las ciudades.")
+                    near = [t for t in hits if any(f.startswith(p) for p in places for f in
+                                                   _words(" ".join(filter(None, [t.origin, t.destination, t.next_station]))))]
+                    if near:
+                        hits = near
+                    else:
+                        note = (f"No sé situar «{' '.join(places)}» en el mapa: se cuentan los {code} "
+                                "de todas las ciudades.")
             name = code + (f" ({' '.join(places).title()})" if places else "")
             return name, hits, avisos, note
         if not places:
@@ -396,9 +422,11 @@ class NetworkTools:
 
     def estado_linea(self, linea: str) -> dict:
         name, hits, avisos, note = self.line_data(linea)
+        access = [a for a in avisos if ACCESS_RE.search(a.text)]
+        avisos = [a for a in avisos if not ACCESS_RE.search(a.text)]
         if not name:
             return {"error": "Indica una línea (por ejemplo C-1 o R2) o un corredor (por ejemplo Madrid-Sevilla)."}
-        if not hits and not avisos:
+        if not hits and not avisos and not access:
             return {"error": f"Ahora mismo no hay trenes ni avisos de la línea «{linea}»."}
         delayed = sorted((t for t in hits if t.delay_min >= 5), key=lambda t: -t.delay_min)
         self.locate(hits[:40], principal=set(), max_n=40)
@@ -407,9 +435,10 @@ class NetworkTools:
         out = {"linea": name, "trenes": len(hits), "con_retraso": len(delayed),
                "en_hora_pct": round(100 * sum(t.delay_min < 5 for t in hits) / len(hits)) if hits else None,
                "retraso_medio_min": round(mean(t.delay_min for t in hits), 1) if hits else None,
-               "mas_retrasados": [{"tren": f"{t.product} {t.train_code}", "recorrido": f"{t.origin} → {t.destination}",
+               "mas_retrasados": [{"tren": f"{t.product} {t.train_code}", "recorrido": route(t),
                                    "retraso_min": t.delay_min} for t in delayed[:4]],
                "avisos_cercanias": [f"{a.nucleo}: {a.text[:160]}" for a in avisos[:3]], "total_avisos": len(avisos),
+               "avisos_accesibilidad_omitidos": len(access),
                "fuente_datos": "RadarDeTrenes (Renfe y ADIF) y Renfe Data (CC BY 4.0)"}
         if note:
             out["nota"] = note

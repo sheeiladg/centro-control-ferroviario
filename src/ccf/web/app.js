@@ -31,6 +31,8 @@ const state = {
 // ---------------------------------------------------------------- utilidades
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const routeText = (t) => (t.origin && t.destination ? `${esc(t.origin)} → ${esc(t.destination)}`
+  : t.destination ? `hacia ${esc(t.destination)}` : t.origin ? `desde ${esc(t.origin)}` : "recorrido desconocido");
 const fmt = (n, d = 0) => Number(n).toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d });
 const hhmm = (d) => new Date(d).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Madrid" });
 const level = (d) => (d < 5 ? "ok" : d < state.threshold ? "leve" : "grave");
@@ -125,7 +127,7 @@ map.on("load", () => {
 });
 
 function popupHTML(t) {
-  return `<div class="pp-t">${esc(t.product)} ${esc(t.train_code)}</div><div class="pp-r">${esc(t.origin)} → ${esc(t.destination)}</div>
+  return `<div class="pp-t">${esc(t.product)} ${esc(t.train_code)}</div><div class="pp-r">${routeText(t)}</div>
     <div class="pp-r">Próxima: ${esc(t.next_station)}</div><div class="pp-r" style="color:${COLORS[t.level]}">Retraso: ${esc(t.delay_min)} min</div>`;
 }
 
@@ -342,7 +344,7 @@ function renderFollow(trains) {
       <span class="name">${esc(t.product)} ${esc(t.train_code)}</span>
       <span class="chip ${t.level}">${t.level === "ok" ? "En hora" : `+${esc(t.delay_min)} min`}</span>
       <button class="star ${state.follow.has(t.id) ? "on" : ""}" data-star="${esc(t.id)}" title="Seguir">${ICON.star}</button>
-      <span class="route">${esc(t.origin)} → ${esc(t.destination)}</span>
+      <span class="route">${routeText(t)}</span>
     </div>`).join("") : '<div class="empty">No hay trenes con estos filtros.</div>';
 }
 

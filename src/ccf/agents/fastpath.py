@@ -14,9 +14,10 @@ Se puede desactivar con CCF_FAST_ANSWERS=false.
 """
 import re
 from datetime import datetime
+from types import SimpleNamespace
 
 from ccf.agents.geo import describe
-from ccf.agents.tools import LINE_FILLER, PRODUCT_ALIASES, STOPWORDS, NetworkTools, _words, line_code
+from ccf.agents.tools import ACCESS_RE, LINE_FILLER, PRODUCT_ALIASES, STOPWORDS, NetworkTools, _words, line_code, route
 from ccf.analysis.anomalies import detect_all
 
 INCIDENT_WORDS = {"incidencia", "incidencias", "aviso", "avisos", "alerta", "alertas", "anomalia", "anomalias",
@@ -64,7 +65,7 @@ def _status_label(minutes: int) -> str:
 
 def _train_line(t: dict) -> str:
     nxt = f", próxima parada: {t['proxima_estacion']}" if t.get("proxima_estacion") else ""
-    return f"- {t['producto']} {t['codigo']}: {t['origen']} → {t['destino']} ({_status_label(t['retraso_min'])}{nxt})"
+    return f"- {t['producto']} {t['codigo']}: {route(SimpleNamespace(origin=t.get('origen'), destination=t.get('destino')))} ({_status_label(t['retraso_min'])}{nxt})"
 
 
 def _hhmm(iso: str | None) -> str:
@@ -169,8 +170,6 @@ def quick_answer(tools: NetworkTools, question: str, history: list[dict] | None 
     return None
 
 
-# Avisos de accesibilidad (ascensores, escaleras mecánicas...): no afectan a la circulación de los trenes
-ACCESS_RE = re.compile(r"ascensor|escalera|mec[aá]nica|accesibilidad|rampa|plataforma elevadora|salvaescaleras", re.I)
 
 
 def _n(n: int, singular: str, plural: str) -> str:
@@ -190,7 +189,7 @@ def _incidents(tools: NetworkTools) -> tuple[str, list[str]]:
             affected = sorted((trains[i] for i in a.train_ids if i in trains), key=lambda t: -t.delay_min)
             if len(affected) == 1:
                 t = affected[0]
-                lines.append(f"- {a.title}. Recorrido: {t.origin} → {t.destination}.")
+                lines.append(f"- {a.title}. Recorrido: {route(t)}.")
                 continue
             names = ", ".join(f"{t.product} {t.train_code} (+{t.delay_min} min)" for t in affected[:4])
             more = f" y {len(affected) - 4} más" if len(affected) > 4 else ""
@@ -200,7 +199,7 @@ def _incidents(tools: NetworkTools) -> tuple[str, list[str]]:
         if worst:
             lines.append(f"No hay situaciones anómalas, pero {_n(len(worst), 'tren lleva', 'trenes llevan')} "
                          f"{tools.threshold} minutos o más de retraso:")
-            lines += [f"- {t.product} {t.train_code}: {t.origin} → {t.destination} (+{t.delay_min} min)" for t in worst[:5]]
+            lines += [f"- {t.product} {t.train_code}: {route(t)} (+{t.delay_min} min)" for t in worst[:5]]
         else:
             lines.append("Ahora mismo no hay incidencias que afecten a los trenes.")
     # 2) Después, los avisos de Cercanías que afectan al servicio (sin los de ascensores y escaleras)
@@ -324,6 +323,9 @@ def _line(tools: NetworkTools, query: str) -> tuple[str, list[str]] | None:
         lines += [f"- {a}" for a in r["avisos_cercanias"]]
     elif r["linea"][:1].isalpha() and r["linea"][1:2].isdigit():
         lines.append("No hay avisos de Cercanías activos para esta línea.")
+    if r["avisos_accesibilidad_omitidos"]:
+        lines.append(f"(No incluyo {_n(r['avisos_accesibilidad_omitidos'], 'aviso', 'avisos')} de ascensores o "
+                     "accesibilidad, que no afectan a la circulación.)")
     lines.append("Datos: RadarDeTrenes (Renfe y ADIF) y Renfe Data (CC BY 4.0).")
     return "\n".join(lines), ["estado_linea"]
 
@@ -346,7 +348,7 @@ def _location(tools: NetworkTools, words: list[str], history: list[dict]) -> tup
         found += hits[:1]
         for t in hits[:1]:
             nxt = f" Su próxima parada es {t.next_station}." if t.next_station else ""
-            lines.append(f"El {t.product} {t.train_code} ({t.origin} → {t.destination}) está ahora "
+            lines.append(f"El {t.product} {t.train_code} ({route(t)}) está ahora "
                          f"{describe(t.latitude, t.longitude)} (coordenadas {t.latitude:.3f}, {t.longitude:.3f}).{nxt} "
                          f"Va {_status_label(t.delay_min) if t.delay_min < 5 else f'con {t.delay_min} min de retraso'}.")
     if not lines:

@@ -187,7 +187,7 @@ Diferencias con la versión local:
 ## Pruebas y calidad
 
 ```bash
-pytest          # 67 pruebas: limpieza de datos, anomalías, RAG, agentes, guardrails y API
+pytest          # 68 pruebas: limpieza de datos, anomalías, RAG, agentes, guardrails y API
 ruff check .    # estilo
 ```
 
