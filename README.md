@@ -1,6 +1,6 @@
 # Centro de control ferroviario con IA agéntica
 
-** Demo en directo: [centro-control-ferroviario.onrender.com](https://centro-control-ferroviario.onrender.com)**
+**Demo en directo: [centro-control-ferroviario.onrender.com](https://centro-control-ferroviario.onrender.com)**
 
 Panel de control de la red ferroviaria española en tiempo real con un asistente de IA. Muestra dónde está
 cada tren y cuánto retraso lleva, detecta situaciones anómalas y responde preguntas en lenguaje natural
@@ -43,7 +43,8 @@ indicadores con su tendencia y abajo un resumen del estado de la red. Los datos 
 - *«¿Dónde está el tren 04151?»*: ubicación aproximada («a unos 20 km al noroeste de Valladolid»),
   próxima parada y un minimapa con el tren resaltado.
 - *«¿Está recuperando o perdiendo tiempo?»*: evolución de su retraso con una minigráfica.
-- *«¿Es normal su retraso?»*: comparación con los trenes de su mismo tipo y corredor.
+- - *«¿Es normal su retraso?»*: comparación con los trenes de su mismo tipo y corredor. Si el retraso es
+  grande pero los datos son fiables, explica por qué el tren se sigue mostrando.
 - *«¿Qué trenes tiene cerca?»*: indica si el retraso es aislado o si afecta a toda la zona, lo que
   apuntaría a una incidencia en la vía.
 - *«¿Cómo está Valencia?»*: trenes que salen, llegan o paran allí, retrasos y avisos de Cercanías.
@@ -130,7 +131,8 @@ Las preguntas se reparten así:
 - **Entrada:** longitud máxima, detección de intentos de cambiar las instrucciones del agente y rechazo de
   peticiones de acciones (detener trenes, enviar avisos…).
 - **Herramientas:** lista cerrada para cada agente, todas de solo lectura, y un máximo de pasos por pregunta.
-- **Salida:** se elimina el razonamiento interno del modelo y las recomendaciones citan siempre su fuente.
+- - **Salida:** se elimina el razonamiento interno del modelo, las recomendaciones citan siempre su fuente
+  y en «Fuentes consultadas» solo aparecen los documentos que la IA ha usado de verdad.
 - **Ámbito:** solo responde sobre la red ferroviaria, no inventa datos y deja la decisión final a una persona.
 - **Uso:** en la versión pública hay un límite de preguntas al modelo por visitante y por día.
 
