@@ -26,9 +26,11 @@ Los cortes siguen criterios oficiales: la UE considera puntual un tren con 5 min
 (Reglamento de Ejecución (UE) 2015/1100), la CNMC mide la puntualidad con menos de 15 min y Renfe
 escalona sus compensaciones a partir de 15 y 30 min.
 
-No se muestran los trenes con datos poco creíbles: los que llevan más de 3 horas de retraso y los que
-siguen con retraso en el mismo punto durante 30 minutos. Suelen ser trenes que ya han llegado o se han
-suprimido y que la fuente sigue dando por activos. El filtro se aplica en un solo sitio (`Storage.latest_trains`),
+No se muestran los trenes con datos poco creíbles: los que llevan más de 3 horas de retraso, los que
+siguen con retraso en el mismo punto durante 30 minutos y los que llevan una hora con exactamente el mismo
+retraso de 60 minutos o más (un retraso real sube o baja algún minuto). Suelen ser trenes que ya han llegado
+o se han suprimido y que la fuente sigue dando por activos. Si un tren llega por dos fuentes con el mismo
+número, se cuenta una sola vez. El filtro se aplica en un solo sitio (`Storage.latest_trains`),
 así que el mapa, los indicadores, las incidencias y el chat usan los mismos trenes. La pestaña Sistema
 muestra cuántos se han ocultado.
 
@@ -187,7 +189,7 @@ Diferencias con la versión local:
 ## Pruebas y calidad
 
 ```bash
-pytest          # 68 pruebas: limpieza de datos, anomalías, RAG, agentes, guardrails y API
+pytest          # 70 pruebas: limpieza de datos, anomalías, RAG, agentes, guardrails y API
 ruff check .    # estilo
 ```
 

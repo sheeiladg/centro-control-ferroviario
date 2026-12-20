@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     # Trenes «fantasma» que no se muestran: retraso inverosímil (min) o retraso y sin moverse N min. 0 = sin filtro.
     max_plausible_delay_min: int = 180
     frozen_train_minutes: int = 30
+    stuck_delay_minutes: int = 60  # retraso ≥ 60 min idéntico durante 60 min: dato congelado
     # qwen3 "piensa" en voz alta antes de responder. En CPU eso multiplica el tiempo de respuesta.
     # "none" lo desactiva en Ollama; déjalo vacío si tu proveedor no admite reasoning_effort.
     llm_reasoning_effort: str = "none"

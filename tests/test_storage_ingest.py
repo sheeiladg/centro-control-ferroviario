@@ -84,7 +84,7 @@ def test_descarta_trenes_fantasma():
             ("inverosimil", -6.0 - m / 100, 294),  # retraso desproporcionado: fuera
         ]))
     assert {t.id for t in storage.latest_trains()} == {"normal", "en_hora"}
-    assert storage.hidden == {"retraso_inverosimil": 1, "sin_moverse": 1}
+    assert storage.hidden == {"retraso_inverosimil": 1, "sin_moverse": 1, "retraso_congelado": 0, "duplicados": 0}
     # La evolución del retraso medio tampoco cuenta el retraso inverosímil
     serie = storage.delay_series(_snap(0, []).updated_at, 15)
     assert all(p["retraso_medio"] < 100 for p in serie)
@@ -95,3 +95,36 @@ def test_tren_recien_parado_no_se_descarta():
     for m in range(0, 15, 5):  # solo 10 min quieto: puede ser una parada normal
         storage.save_snapshot(_snap(m, [("parado", -4.0, 30)]))
     assert [t.id for t in storage.latest_trains()] == ["parado"]
+
+
+def test_mismo_tren_por_dos_fuentes_se_cuenta_una_vez():
+    from datetime import datetime, timezone
+
+    from ccf.data.models import FleetSnapshot, Train
+    from ccf.data.storage import Storage
+    now = datetime.now(timezone.utc)
+    st = Storage(":memory:")
+    st.save_snapshot(FleetSnapshot(updated_at=now, trains=[
+        Train(id="ld-71830", train_code="71830", type="long_distance", latitude=43.53, longitude=-8.05, delay_min=139,
+              product="Media Distancia", origin="Oviedo", destination="Ferrol", observed_at=now),
+        Train(id="cer-71830", train_code="71830", type="commuter", latitude=43.56, longitude=-8.10, delay_min=139,
+              product="Cercanías", origin="Oviedo", destination="Ferrol", observed_at=now),
+        Train(id="otro", train_code="71830", type="commuter", latitude=40.4, longitude=-3.7, delay_min=0,
+              product="Cercanías", origin="Parla", destination="Alcobendas", observed_at=now)]))
+    trains = st.latest_trains()
+    assert sorted(t.id for t in trains) == ["ld-71830", "otro"]  # el de Madrid es otro tren con el mismo número
+    assert st.hidden["duplicados"] == 1
+    from datetime import timedelta
+    assert st.delay_series(now - timedelta(hours=1), 15)[0]["trenes"] == 2
+
+
+def test_retraso_congelado_una_hora_se_descarta():
+    storage = Storage(":memory:", max_delay_min=180, frozen_minutes=30, stuck_minutes=60)
+    for m in range(0, 65, 5):
+        storage.save_snapshot(_snap(m, [
+            ("congelado", -4.0 - m / 100, 120),          # se mueve, pero 120 min exactos toda la hora: fuera
+            ("real", -5.0 - m / 100, 130 + m // 10),     # retraso grande que va cambiando: se queda
+            ("leve", -6.0 - m / 100, 20),                # retraso fijo pero pequeño: se queda
+        ]))
+    assert {t.id for t in storage.latest_trains()} == {"real", "leve"}
+    assert storage.hidden["retraso_congelado"] == 1
