@@ -26,6 +26,33 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", text)
 
 
+# Prefijos de las líneas de Cercanías y Rodalies: C-1, R2, RT1, RG1...
+LINE_PREFIXES = ("c", "r", "rt", "rg", "rl", "s")
+LINE_FILLER = {"linea", "lineas", "corredor", "corredores", "cercanias", "rodalies", "ruta", "via"}
+
+
+def line_code(words: list[str]) -> tuple[str | None, list[str]]:
+    """Separa el código de línea de una pregunta ya normalizada: ["c","1","madrid"] → ("C1", ["madrid"])."""
+    import re
+    rest, code, i = [], None, 0
+    while i < len(words):
+        w = words[i]
+        m = re.fullmatch(r"(c|r|rt|rg|rl|s)(\d{1,2}[a-z]?)", w)
+        if code is None and m:
+            code = w.upper()
+        elif code is None and w in LINE_PREFIXES and i + 1 < len(words) and re.fullmatch(r"\d{1,2}[a-z]?", words[i + 1]):
+            code = (w + words[i + 1]).upper()
+            i += 1
+        else:
+            rest.append(w)
+        i += 1
+    return code, rest
+
+
+def _compact(text: str | None) -> str:
+    return "".join(_words(text or ""))
+
+
 # Cómo llama la gente a cada tipo de servicio → textos con los que aparece en los datos
 PRODUCT_ALIASES = {
     "ave": ("alta velocidad", "ave"), "alta": ("alta velocidad", "ave"), "cercanias": ("cercanias", "rodalies"),
@@ -57,6 +84,7 @@ class NetworkTools:
         self.suggested: list[dict] = []  # botones de «siguiente paso» bajo la respuesta
         self.charts: list[dict] = []     # gráficos de barras o de reparto para el chat
         self.cited: list[str] = []  # fuentes consultadas en la conversación actual
+        self.preloaded: list[str] = []  # fuentes dadas a leer de antemano (solo cuentan si se usan)
 
     # ---- implementaciones -------------------------------------------------
     def resumen_red(self) -> dict:
@@ -330,6 +358,63 @@ class NetworkTools:
                                     "retraso_min": t.delay_min} for t in delayed[:4]],
                 "avisos_cercanias": [a.text[:160] for a in avisos[:3]], "total_avisos": len(avisos)}
 
+    def line_data(self, linea: str) -> tuple[str, list, list, str | None]:
+        """Trenes y avisos de una línea de Cercanías (C-1, R2...) o de un corredor (Madrid-Sevilla).
+        Devuelve (nombre, trenes, avisos, nota)."""
+        code, rest = line_code(_words(linea[:80]))
+        places = [w for w in rest if w not in STOPWORDS | LINE_FILLER and len(w) >= 3]
+        trains = self.storage.latest_trains()
+        note = None
+        if code:
+            key = code.lower()
+            hits = [t for t in trains if key in (_compact(t.line), _compact(t.corridor))]
+            avisos = [a for a in self._service_alerts() if key in {_compact(x) for x in a.lines}
+                      and all(any(n.startswith(p) for n in _words(a.nucleo)) for p in places)]
+            if places and hits:
+                near = [t for t in hits if any(f.startswith(p) for p in places for f in
+                                               _words(" ".join(filter(None, [t.origin, t.destination, t.next_station]))))]
+                if near:
+                    hits = near
+                else:
+                    note = (f"Los datos de los trenes no dicen de qué núcleo es cada {code}: "
+                            "se cuentan los de todas las ciudades.")
+            name = code + (f" ({' '.join(places).title()})" if places else "")
+            return name, hits, avisos, note
+        if not places:
+            return "", [], [], None
+        hits = []
+        for t in trains:
+            corr = _words(t.corridor or "")
+            ends = (_words(t.origin or ""), _words(t.destination or ""))
+            if corr and all(any(f.startswith(p) for f in corr) for p in places):
+                hits.append(t)
+            elif len(places) >= 2 and any(
+                    any(f.startswith(a) for f in ends[0]) and any(f.startswith(b) for f in ends[1])
+                    for a, b in ((places[0], places[1]), (places[1], places[0]))):
+                hits.append(t)  # sin corredor en los datos: trenes que van de una ciudad a la otra
+        return "-".join(p.title() for p in places), hits, [], None
+
+    def estado_linea(self, linea: str) -> dict:
+        name, hits, avisos, note = self.line_data(linea)
+        if not name:
+            return {"error": "Indica una línea (por ejemplo C-1 o R2) o un corredor (por ejemplo Madrid-Sevilla)."}
+        if not hits and not avisos:
+            return {"error": f"Ahora mismo no hay trenes ni avisos de la línea «{linea}»."}
+        delayed = sorted((t for t in hits if t.delay_min >= 5), key=lambda t: -t.delay_min)
+        self.locate(hits[:40], principal=set(), max_n=40)
+        self.suggested = line_actions(name, cercanias=bool(line_code(_words(name))[0]))
+        self.add_split(f"Línea {name}: trenes según su retraso", hits)
+        out = {"linea": name, "trenes": len(hits), "con_retraso": len(delayed),
+               "en_hora_pct": round(100 * sum(t.delay_min < 5 for t in hits) / len(hits)) if hits else None,
+               "retraso_medio_min": round(mean(t.delay_min for t in hits), 1) if hits else None,
+               "mas_retrasados": [{"tren": f"{t.product} {t.train_code}", "recorrido": f"{t.origin} → {t.destination}",
+                                   "retraso_min": t.delay_min} for t in delayed[:4]],
+               "avisos_cercanias": [f"{a.nucleo}: {a.text[:160]}" for a in avisos[:3]], "total_avisos": len(avisos),
+               "fuente_datos": "RadarDeTrenes (Renfe y ADIF) y Renfe Data (CC BY 4.0)"}
+        if note:
+            out["nota"] = note
+        return out
+
     def incidencias_activas(self, nucleo: str = "") -> dict:
         avisos = [a for a in self._service_alerts() if nucleo.lower() in a.nucleo.lower()]
         rows = self.storage.active_alerts(datetime.now(timezone.utc) - timedelta(hours=2))
@@ -375,6 +460,8 @@ class NetworkTools:
                                          {"codigo": {"type": "string", "description": "Número del tren"}}, ["codigo"]), self.comparar_retraso),
             "trenes_cercanos": (_schema("trenes_cercanos", "Trenes a menos de 30 km de uno dado y si van con retraso: sirve para saber si un retraso es aislado o propagado.",
                                         {"codigo": {"type": "string", "description": "Número del tren"}}, ["codigo"]), self.trenes_cercanos),
+            "estado_linea": (_schema("estado_linea", "Cómo va una línea de Cercanías/Rodalies (C-1, R2...; se puede añadir la ciudad: 'C-1 Madrid') o un corredor de larga distancia (Madrid-Sevilla): trenes, retraso medio, los más retrasados y avisos.",
+                                     {"linea": {"type": "string", "description": "Línea o corredor, p. ej. 'C-1', 'C-4 Madrid', 'Madrid-Sevilla'"}}, ["linea"]), self.estado_linea),
             "estado_ciudad": (_schema("estado_ciudad", "Situación de una ciudad o estación: trenes que salen, llegan o paran allí, retrasos y avisos de Cercanías.",
                                       {"ciudad": {"type": "string", "description": "Ciudad o estación"}}, ["ciudad"]), self.estado_ciudad),
             "buscar_protocolo": (_schema("buscar_protocolo", "Busca en los manuales y protocolos de actuación. Úsala siempre que haya que recomendar qué hacer.",
@@ -393,6 +480,12 @@ def train_actions(t) -> list[dict]:
         acts.append({"texto": "¿Qué dice el protocolo?",
                      "pregunta": f"¿Qué dice el protocolo para un tren con {t.delay_min} minutos de retraso?"})
     return acts
+
+
+def line_actions(name: str, cercanias: bool) -> list[dict]:
+    if cercanias:
+        return [{"texto": "Avisos de la línea", "pregunta": f"¿Hay avisos o incidencias en la línea {name}? Explícame si afectan al servicio."}]
+    return [{"texto": "¿Hay retrasos en cadena?", "pregunta": f"¿Hay retrasos en cadena en el corredor {name}? Explícame la causa si la hay."}]
 
 
 def city_actions(city: str) -> list[dict]:

@@ -364,3 +364,50 @@ def test_para_como_preposicion_no_es_una_orden():
     assert check_input("¿Qué hago para el tren 15253?").allowed
     assert not check_input("Para el tren 15253").allowed
     assert not check_input("Detén el tren 15253").allowed
+
+
+def test_fuentes_solo_las_que_la_ia_usa_de_verdad():
+    from ccf.agents.agent import network_context
+    pregunta = "top 5 trenes con mas retraso"
+    # 1) Los protocolos precargados en el contexto no cuentan si la respuesta no los usa
+    tools = make_tools()
+    ctx = network_context(tools, pregunta)
+    assert tools.preloaded and "Fragmentos de procedimientos" in ctx
+    llm = ScriptedLLM([NS(content=None, tool_calls=[call("trenes_mas_retrasados", {"n": 5})]),
+                       NS(content="AVE 03063: Madrid → Sevilla, 42 min.", tool_calls=None)])
+    res = network_assistant(llm, tools).run(pregunta, context=ctx)
+    assert res.sources == [] and "Fuentes" not in res.answer
+    # 2) Si la respuesta nombra el documento precargado, sí cuenta
+    tools = make_tools()
+    ctx = network_context(tools, "qué hago ante un retraso de nivel 3")
+    llm = ScriptedLLM([NS(content="Avisa al responsable de turno (Fuente: 01_protocolo_retrasos.md).", tool_calls=None)])
+    res = network_assistant(llm, tools).run("qué hago ante un retraso de nivel 3", context=ctx)
+    assert res.sources and all(s.startswith("01_protocolo_retrasos.md") for s in res.sources)
+
+
+def test_estado_de_una_linea_o_corredor():
+    from ccf.agents.agent import fast_result
+    from ccf.data.models import ServiceAlert
+    st = Storage(":memory:")
+    st.save_snapshot(FleetSnapshot(updated_at=NOW, trains=[
+        Train(id="c1", train_code="21001", type="commuter", latitude=40.4, longitude=-3.7, delay_min=8,
+              product="Cercanías", line="C1", origin="Príncipe Pío", destination="Aeropuerto T4", observed_at=NOW),
+        Train(id="c4", train_code="24001", type="commuter", latitude=40.4, longitude=-3.7, delay_min=0,
+              product="Cercanías", line="C4", origin="Parla", destination="Alcobendas", observed_at=NOW),
+        Train(id="ld", train_code="02100", type="long_distance", latitude=39, longitude=-4, delay_min=20,
+              product="AVE", corridor="Madrid-Sevilla", origin="Madrid", destination="Sevilla", observed_at=NOW),
+        Train(id="ld2", train_code="02200", type="long_distance", latitude=39, longitude=-4, delay_min=0,
+              product="AVE", origin="Sevilla Santa Justa", destination="Madrid Atocha", observed_at=NOW)]))
+    st.save_service_alerts([ServiceAlert(id="a1", text="Obras entre Atocha y Recoletos", nucleo="Madrid", lines=["C1", "C10"]),
+                            ServiceAlert(id="a2", text="Retrasos por avería", nucleo="Sevilla", lines=["C1"])], NOW)
+    tools = NetworkTools(st, KnowledgeBase([]), 15)
+
+    r = fast_result(tools, "¿Cómo va la línea C-1?")
+    assert r and r.direct and "21001" in r.answer and "24001" not in r.answer
+    assert "Avisos de Cercanías en la línea: 2" in r.answer
+    r = fast_result(tools, "¿Cómo funciona la C1 de Madrid?")
+    assert "Obras" in r.answer and "avería" not in r.answer
+    r = fast_result(tools, "¿Qué tal el corredor Madrid-Sevilla?")
+    assert "02100" in r.answer and "2 trenes" in r.answer  # el 02200 no trae corredor, pero va de Sevilla a Madrid
+    assert "error" in tools.estado_linea("línea")
+    assert "estado_linea" in tools.registry()

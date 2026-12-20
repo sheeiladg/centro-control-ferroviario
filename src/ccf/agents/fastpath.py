@@ -16,7 +16,7 @@ import re
 from datetime import datetime
 
 from ccf.agents.geo import describe
-from ccf.agents.tools import PRODUCT_ALIASES, STOPWORDS, NetworkTools, _words
+from ccf.agents.tools import LINE_FILLER, PRODUCT_ALIASES, STOPWORDS, NetworkTools, _words, line_code
 from ccf.analysis.anomalies import detect_all
 
 INCIDENT_WORDS = {"incidencia", "incidencias", "aviso", "avisos", "alerta", "alertas", "anomalia", "anomalias",
@@ -102,6 +102,17 @@ def quick_answer(tools: NetworkTools, question: str, history: list[dict] | None 
     if not words or wset & LLM_WORDS or len(words) > 25:
         return None
     codes = train_codes(words)
+    # «¿Cómo va la C-1?», «línea R2 de Barcelona», «corredor Madrid-Sevilla»
+    line, rest = line_code(words)
+    if not codes and (line or set(rest) & LINE_FILLER):
+        places = [w for w in rest if w not in KNOWN and w not in LINE_FILLER and len(w) >= 3]
+        if strict and [w for w in rest if w not in KNOWN and w not in LINE_FILLER and w not in places]:
+            return None
+        corridors = {w for t in tools.storage.latest_trains() for w in _words(t.corridor or "")}
+        if strict and not all(p in corridors or any(tools.city_data(p)) for p in places):
+            return None  # alguna palabra no es una ciudad: la pregunta pide otra cosa
+        if line or len(places) >= 2 or (places and wset & {"corredor", "corredores"}):
+            return _line(tools, " ".join(([line] if line else []) + places))
     # «Compara el 15253 con el 77732», «¿qué tren va peor, el 77634 o el 15812?»: dos trenes concretos
     if len(codes) == 2 and wset & (NORMAL_WORDS | COMPARE_WORDS) and not unknown(words):
         return _compare_two(tools, codes[0], codes[1])
@@ -294,6 +305,27 @@ def _city(tools: NetworkTools, city: str) -> tuple[str, list[str]] | None:
         lines += [f"- {a}" for a in r["avisos_cercanias"]]
     lines.append("Datos: RadarDeTrenes (Renfe y ADIF) y Renfe Data (CC BY 4.0).")
     return "\n".join(lines), ["estado_ciudad"]
+
+
+def _line(tools: NetworkTools, query: str) -> tuple[str, list[str]] | None:
+    r = tools.estado_linea(query)
+    if "error" in r:
+        return None
+    lines = [f"En la línea {r['linea']} hay ahora {_n(r['trenes'], 'tren', 'trenes')} circulando"
+             + (f": el {r['en_hora_pct']} % va en hora y {r['con_retraso']} llevan 5 min o más de retraso"
+                f" (retraso medio {r['retraso_medio_min']} min)." if r["trenes"] else ".")]
+    if r.get("nota"):
+        lines.append(r["nota"])
+    if r["mas_retrasados"]:
+        lines.append("Los que más retraso llevan:")
+        lines += [f"- {x['tren']}: {x['recorrido']} (+{x['retraso_min']} min)" for x in r["mas_retrasados"]]
+    if r["total_avisos"]:
+        lines.append(f"Avisos de Cercanías en la línea: {r['total_avisos']}.")
+        lines += [f"- {a}" for a in r["avisos_cercanias"]]
+    elif r["linea"][:1].isalpha() and r["linea"][1:2].isdigit():
+        lines.append("No hay avisos de Cercanías activos para esta línea.")
+    lines.append("Datos: RadarDeTrenes (Renfe y ADIF) y Renfe Data (CC BY 4.0).")
+    return "\n".join(lines), ["estado_linea"]
 
 
 def _location(tools: NetworkTools, words: list[str], history: list[dict]) -> tuple[str, list[str]] | None:

@@ -14,6 +14,7 @@ Hay dos agentes, que comparten el bucle pero tienen distinto papel:
 import json
 import logging
 import time
+import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
@@ -37,8 +38,9 @@ Reglas obligatorias:
 - Responde en español, de forma breve y clara, en frases y, si hace falta, listas con guiones. No uses tablas.
 - No repitas una herramienta con los mismos datos: si ya tienes el resultado, responde con él.
 - Si preguntan por un tren concreto, por comparar trenes, por cómo evoluciona un retraso, por los trenes de alrededor,
-  por una ciudad o por los trenes más retrasados, usa la herramienta específica (buscar_tren, comparar_retraso,
-  comparar_trenes, evolucion_tren, trenes_cercanos, estado_ciudad, comparar_ciudades,
+  por una ciudad, por una línea o corredor (C-1, Madrid-Sevilla) o por los trenes más retrasados, usa la herramienta
+  específica (buscar_tren, comparar_retraso, comparar_trenes, evolucion_tren, trenes_cercanos, estado_ciudad,
+  estado_linea, comparar_ciudades,
   trenes_mas_retrasados con su filtro de tipo de servicio) aunque el resumen ya
   traiga datos: el panel muestra su resultado con mapa y gráficos.
 - Si la pregunta se refiere a «ese tren», «el anterior» o similar, usa el número de tren que salió en la conversación.
@@ -60,6 +62,7 @@ STEP_LABELS = {
     "trenes_mas_retrasados": "Buscando los trenes con más retraso",
     "comparar_trenes": "Comparando los dos trenes",
     "comparar_ciudades": "Comparando las dos ciudades",
+    "estado_linea": "Consultando la línea",
 }
 
 
@@ -173,8 +176,9 @@ class Agent:
                     msg = value
             calls = getattr(msg, "tool_calls", None) or []
             if not calls:
-                answer = clean_output(msg.content, self.tools.cited)
-                yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited), **self.tools_extras())}
+                sources = used_sources(msg.content, self.tools)
+                answer = clean_output(msg.content, sources)
+                yield {"type": "done", "result": AgentResult(answer, used, sources, **self.tools_extras())}
                 return
             yield {"type": "reset"}  # lo que se haya escrito era un paso intermedio, no la respuesta
             messages.append({"role": "assistant", "content": msg.content or "",
@@ -205,10 +209,12 @@ class Agent:
         except Exception:
             log.exception("Fallo en la respuesta final forzada")
         if msg is not None and (msg.content or "").strip() and not getattr(msg, "tool_calls", None):
-            answer = clean_output(msg.content, self.tools.cited)
+            sources = used_sources(msg.content, self.tools)
+            answer = clean_output(msg.content, sources)
         else:
+            sources = list(self.tools.cited)
             answer = "He alcanzado el límite de pasos sin una respuesta clara. Reformula la pregunta, por favor."
-        yield {"type": "done", "result": AgentResult(answer, used, list(self.tools.cited), **self.tools_extras())}
+        yield {"type": "done", "result": AgentResult(answer, used, sources, **self.tools_extras())}
 
     def _chat(self, messages: list[dict], schemas: list[dict], force_answer: bool = False) -> Iterator[tuple[str, object]]:
         """Usa streaming si el modelo lo ofrece; si no (p. ej. el modelo simulado de las pruebas), una llamada normal.
@@ -254,6 +260,28 @@ class Agent:
         except Exception as exc:
             log.exception("Fallo en herramienta %s", name)
             return {"error": f"Fallo interno: {exc}"}
+
+
+def _plain(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", (text or "").lower()) if not unicodedata.combining(c))
+
+
+def used_sources(answer: str, tools: NetworkTools) -> list[str]:
+    """Fuentes que la IA ha usado de verdad, para mostrarlas en «Fuentes consultadas».
+
+    - Las que buscó ella misma con la herramienta buscar_protocolo: cuentan siempre.
+    - Las que se le pasaron de antemano en el contexto (network_context): solo si la respuesta
+      las nombra (el documento o el apartado). Si no las nombra, no las ha usado.
+    """
+    text = _plain(answer)
+
+    def named(citation: str) -> bool:
+        doc, _, section = citation.partition(" › ")
+        doc = _plain(doc).removesuffix(".md")
+        return doc in text or doc.split("_", 1)[-1].replace("_", " ") in text or \
+            (len(section) >= 8 and _plain(section) in text)
+
+    return list(tools.cited) + [c for c in tools.preloaded if c not in tools.cited and named(c)]
 
 
 def fast_result(tools: NetworkTools, question: str, history: list[dict] | None = None,
@@ -312,7 +340,7 @@ def network_context(tools: NetworkTools, question: str = "") -> str:
     en UNA sola llamada, sin pedir herramientas. En CPU cada llamada cuesta varios
     segundos, por lo que ahorrar llamadas es lo que más acelera.
     """
-    tools.cited = []
+    tools.cited, tools.preloaded = [], []
     partes = []
     resumen = tools.resumen_red()
     if "error" not in resumen:
@@ -335,4 +363,6 @@ def network_context(tools: NetworkTools, question: str = "") -> str:
         if isinstance(res, list) and res:
             frag = "\n\n".join(f"[{r['fuente']}]\n{r['texto'][:450]}" for r in res)
             partes.append("Fragmentos de procedimientos relacionados (cítalos si los usas):\n" + frag)
+        # Se le dan a leer, pero no cuentan como «consultados» salvo que la respuesta los use (used_sources)
+        tools.preloaded, tools.cited = list(tools.cited), []
     return "\n\n".join(partes)

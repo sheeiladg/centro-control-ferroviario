@@ -85,7 +85,7 @@ Renfe Data ────┘                                       │
 | **Datos** | Descarga cada minuto la posición y el retraso de los trenes y los avisos de Cercanías, los limpia y los guarda en SQLite | `src/ccf/data/` |
 | **Detección** | Tres detectores explicables: retraso anómalo respecto a los trenes del mismo tipo (puntuación z robusta), retrasos en cadena en un corredor e incidencias que afectan a varias líneas | `src/ccf/analysis/` |
 | **RAG** | Protocolos de ejemplo y extractos de normativa oficial troceados por apartados, búsqueda semántica con vectores (o BM25 sin modelo de vectores) y cita del documento y apartado | `src/ccf/rag/`, `docs/protocolos/` |
-| **Agentes** | Asistente de operaciones y analista de alertas, con 12 herramientas de solo lectura y guardrails | `src/ccf/agents/` |
+| **Agentes** | Asistente de operaciones y analista de alertas, con 13 herramientas de solo lectura y guardrails | `src/ccf/agents/` |
 | **API** | FastAPI: datos, histórico, RAG, chat en streaming y métricas | `src/ccf/api/` |
 | **Panel** | HTML, CSS y JavaScript con MapLibre GL, servido por la propia API | `src/ccf/web/` |
 | **Monitorización** | Métricas del sistema, del modelo y del dato con Prometheus y Grafana | `monitoring/` |
@@ -108,6 +108,7 @@ lectura: consultan datos, pero no pueden cambiar nada.
 | `comparar_trenes` | Compara dos trenes concretos: cuál va peor y si su retraso es normal |
 | `trenes_cercanos` | Trenes a menos de 30 km, para distinguir un retraso aislado de uno propagado |
 | `estado_ciudad` | Situación de una ciudad o estación |
+| `estado_linea` | Cómo va una línea de Cercanías (*«¿cómo va la C-1?»*, *«C-4 de Madrid»*) o un corredor (*«corredor Madrid-Sevilla»*): trenes, retraso medio, los más retrasados y avisos |
 | `comparar_ciudades` | Compara la puntualidad y los avisos de dos ciudades |
 | `buscar_protocolo` | Búsqueda en los protocolos de actuación (RAG) |
 
@@ -186,7 +187,7 @@ Diferencias con la versión local:
 ## Pruebas y calidad
 
 ```bash
-pytest          # 65 pruebas: limpieza de datos, anomalías, RAG, agentes, guardrails y API
+pytest          # 67 pruebas: limpieza de datos, anomalías, RAG, agentes, guardrails y API
 ruff check .    # estilo
 ```
 
