@@ -312,7 +312,7 @@ def _line(tools: NetworkTools, query: str) -> tuple[str, list[str]] | None:
     if "error" in r:
         return None
     lines = [f"En la línea {r['linea']} hay ahora {_n(r['trenes'], 'tren', 'trenes')} circulando"
-             + (f": el {r['en_hora_pct']} % va en hora y {r['con_retraso']} llevan 5 min o más de retraso"
+             + (f": el {r['en_hora_pct']} % va en hora y {r['con_retraso']} {'lleva' if r['con_retraso'] == 1 else 'llevan'} 5 min o más de retraso"
                 f" (retraso medio {r['retraso_medio_min']} min)." if r["trenes"] else ".")]
     if r.get("nota"):
         lines.append(r["nota"])
