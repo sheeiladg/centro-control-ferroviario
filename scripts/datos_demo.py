@@ -29,7 +29,7 @@ def snapshot(when: datetime, intensity: float) -> list[Train]:
     for i in range(140):
         corr = random.choice(list(CORREDORES))
         orig, (la1, lo1), dest, (la2, lo2), prod = CORREDORES[corr]
-        f = random.random()
+        f = (random.random() + when.timestamp() / 36000) % 1  # avanza con el tiempo: los trenes se mueven
         delay = max(0, int(random.gauss(3, 3)))
         if corr == "Madrid-Galicia" and random.random() < 0.6:
             delay += int(random.randint(15, 35) * intensity)  # incidencia simulada en el corredor

@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     # se responden directamente con las herramientas, sin esperar al modelo. false = todo pasa por la IA.
     fast_answers: bool = True
     agent_max_steps: int = 4
+    # Trenes «fantasma» que no se muestran: retraso inverosímil (min) o retraso y sin moverse N min. 0 = sin filtro.
+    max_plausible_delay_min: int = 180
+    frozen_train_minutes: int = 30
     # qwen3 "piensa" en voz alta antes de responder. En CPU eso multiplica el tiempo de respuesta.
     # "none" lo desactiva en Ollama; déjalo vacío si tu proveedor no admite reasoning_effort.
     llm_reasoning_effort: str = "none"

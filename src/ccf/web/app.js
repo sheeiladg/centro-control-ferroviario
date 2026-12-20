@@ -795,10 +795,14 @@ $("#rag-form").addEventListener("submit", async (e) => {
 
 async function loadSystem() {
   try {
-    const [m, runs, cfg] = await Promise.all([metrics(), api("/ingest-runs"), api("/ui-config")]);
+    const [m, runs, cfg, st] = await Promise.all([metrics(), api("/ingest-runs"), api("/ui-config"), api("/status")]);
+    const ghost = st.trenes_descartados || {};
     const cards = [["Peticiones a la API", fmt(m.req)], ["Llamadas al modelo", fmt(m.nLlm)],
       ["Latencia media del modelo", m.lat === null ? "–" : `${fmt(m.lat, 1)} s`], ["Tokens consumidos", fmt(m.tokens)],
-      ["Bloqueos de guardrails", fmt(m.blocks)], ["Errores HTTP 5xx", fmt(m.err5)]];
+      ["Bloqueos de guardrails", fmt(m.blocks)], ["Errores HTTP 5xx", fmt(m.err5)],
+      // Trenes que la fuente sigue dando por activos pero no son creíbles: no se muestran en ninguna parte
+      [`Trenes ocultos por datos dudosos (${fmt(ghost.retraso_inverosimil || 0)} con más de 3 h de retraso · ${fmt(ghost.sin_moverse || 0)} parados 30 min con retraso)`,
+        fmt((ghost.retraso_inverosimil || 0) + (ghost.sin_moverse || 0))]];
     $("#sys-full").innerHTML = cards.map(([k, v]) => `<div class="card pad"><div class="muted small">${esc(k)}</div><div class="bigv">${esc(v)}</div></div>`).join("");
     $("#sys-runs").innerHTML = `<table><tr><th>Fuente</th><th>Inicio</th><th>Registros</th><th>Descartados</th><th>Resultado</th></tr>${runs.map((r) =>
       `<tr><td>${esc(r.source)}</td><td>${esc(new Date(r.started_at).toLocaleTimeString("es-ES"))}</td><td>${esc(r.items)}</td><td>${esc(r.discarded)}</td>

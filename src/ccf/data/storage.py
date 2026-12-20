@@ -92,7 +92,16 @@ CREATE TABLE IF NOT EXISTS ingest_runs (
 
 
 class Storage:
-    def __init__(self, db_path: str) -> None:
+    def __init__(self, db_path: str, max_delay_min: int | None = None, frozen_minutes: int | None = None) -> None:
+        # Filtro de trenes «fantasma» (ver latest_trains). Por defecto, los valores de la configuración.
+        if max_delay_min is None or frozen_minutes is None:
+            from ccf.config import get_settings
+            s = get_settings()
+            max_delay_min = s.max_plausible_delay_min if max_delay_min is None else max_delay_min
+            frozen_minutes = s.frozen_train_minutes if frozen_minutes is None else frozen_minutes
+        self.max_delay_min = max_delay_min
+        self.frozen_minutes = frozen_minutes
+        self.hidden: dict[str, int] = {"retraso_inverosimil": 0, "sin_moverse": 0}
         if db_path != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(db_path, check_same_thread=False, timeout=15)
@@ -169,9 +178,41 @@ class Storage:
             c.execute("INSERT INTO ingest_runs VALUES (?,?,?,?,?,?)",
                       (source, started_at.isoformat(), items, discarded, int(ok), error))
 
+    def _frozen_ids(self) -> set[str]:
+        """Trenes con retraso que llevan `frozen_minutes` o más en el mismo punto exacto.
+
+        Un tren real se mueve o, si está parado, la fuente lo deja de dar al llegar. Si la posición no
+        cambia en todas las lecturas de ese tiempo y el retraso es relevante, suele ser un tren que ya
+        llegó o se suprimió y la fuente sigue dando por activo.
+        """
+        if self.frozen_minutes <= 0:
+            return set()
+        ref = self._query("SELECT MAX(observed_at) AS m FROM train_latest")[0]["m"]
+        if not ref:
+            return set()
+        ref = _aware(ref)
+        rows = self._query(
+            """SELECT train_id FROM train_obs WHERE observed_at >= ?
+               GROUP BY train_id
+               HAVING COUNT(*) >= 3 AND COUNT(DISTINCT printf('%.5f,%.5f', latitude, longitude)) = 1
+                  AND MIN(observed_at) <= ? AND MAX(delay_min) >= 15""",
+            ((ref - timedelta(minutes=self.frozen_minutes + 2)).isoformat(),
+             (ref - timedelta(minutes=self.frozen_minutes - 2)).isoformat()))
+        return {r["train_id"] for r in rows}
+
     def latest_trains(self) -> list[Train]:
-        """Última observación de cada tren que sigue circulando."""
+        """Última observación de cada tren que sigue circulando.
+
+        Se descartan los trenes «fantasma», que falsearían el mapa, los indicadores y el chat:
+        - retraso inverosímil: más de `max_delay_min` minutos (por defecto 180);
+        - sin moverse: con retraso y en el mismo punto durante `frozen_minutes` (por defecto 30).
+        """
         rows = self._query("SELECT * FROM train_latest")
+        frozen = self._frozen_ids()
+        too_late = {r["train_id"] for r in rows if self.max_delay_min and r["delay_min"] > self.max_delay_min}
+        self.hidden = {"retraso_inverosimil": len(too_late),
+                       "sin_moverse": len({r["train_id"] for r in rows} & frozen - too_late)}
+        rows = [r for r in rows if r["train_id"] not in too_late | frozen]
         return [Train(id=r["train_id"], train_code=r["train_code"], type=r["type"], product=r["product"],
                       corridor=r["corridor"], line=r["line"], origin=r["origin"], destination=r["destination"],
                       next_station=r["next_station"], latitude=r["latitude"], longitude=r["longitude"],
@@ -208,8 +249,8 @@ class Storage:
         rows = self._query(
             """SELECT substr(observed_at, 1, 16) AS minuto, COUNT(*) AS trenes, AVG(delay_min) AS retraso_medio,
                       SUM(delay_min >= ?) AS retrasados, SUM(delay_min < 5) AS puntuales
-               FROM train_obs WHERE observed_at >= ? GROUP BY minuto ORDER BY minuto""",
-            (threshold, since.isoformat()))
+               FROM train_obs WHERE observed_at >= ? AND delay_min <= ? GROUP BY minuto ORDER BY minuto""",
+            (threshold, since.isoformat(), self.max_delay_min or 10**6))
         # Los minutos con muy pocos trenes (restos de otra ingesta) darían picos falsos en la gráfica
         if rows:
             typical = sorted(r["trenes"] for r in rows)[len(rows) // 2]

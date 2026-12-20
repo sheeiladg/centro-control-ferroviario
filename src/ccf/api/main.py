@@ -229,6 +229,7 @@ def status(svc: Services = Depends(get_services)):
         "umbral_min": svc.threshold,
         "avisos_activos": len(alerts),
         "anomalias": len(anomalies),
+        "trenes_descartados": dict(svc.storage.hidden),  # «fantasma»: retraso inverosímil o sin moverse
         "modelo_listo": LLM_STATE["listo"] if get_settings().llm_keepalive_s > 0 else None,  # None = sin comprobar
     }
 
